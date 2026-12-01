@@ -97,6 +97,64 @@ def test_target_size_only_with_texture_resize():
     assert textures.target_size(1000, 300, plain, resize=True) == (1000, 300)
 
 
+def test_target_size_importer_mode_respects_npot_and_sprites():
+    # nPOTScale=1 (ToNearest, linear half-up): 384 -> 512, 381 -> 256; 128x93 -> 128x64
+    s = settings(nPOTScale='1', psp2={'overridden': '1', 'textureFormat': str(textures.DXT1), 'maxTextureSize': '2048'})
+    assert textures.target_size(384, 381, s, resize='importer') == (512, 256)
+    assert textures.target_size(128, 93, s, resize='importer') == (128, 64)
+    # nPOTScale=2 (ToLarger) and 3 (ToSmaller)
+    assert textures.target_size(93, 93, {**s, 'nPOTScale': '2'}, resize='importer') == (128, 128)
+    assert textures.target_size(93, 93, {**s, 'nPOTScale': '3'}, resize='importer') == (64, 64)
+    # Sprite textures (textureType=8) with nPOTScale=0 stay at their original NPOT dimensions
+    sp = settings(
+        textureType='8',
+        nPOTScale='0',
+        psp2={'overridden': '1', 'textureFormat': str(textures.DXT1), 'maxTextureSize': '2048'},
+    )
+    assert textures.target_size(180, 180, sp, resize='importer') == (180, 180)
+    # Oversize textures still downscale to maxTextureSize
+    assert textures.target_size(4096, 2048, {**sp, 'maxTextureSize': '1024'}, resize='importer') == (2048, 1024)
+
+
+def test_compressed_mipmaps_pad_small_levels(tmp_path, monkeypatch):
+    from PIL import Image
+
+    monkeypatch.setattr(textures, 'CACHE', tmp_path / 'cache')
+    path = tmp_path / 'tex.png'
+    rgba = np.full((8, 8, 4), (200, 100, 50, 255), dtype=np.uint8)
+    Image.fromarray(rgba, 'RGBA').save(path)
+    s = settings(mipmaps={'sRGBTexture': '1', 'enableMipMap': '1'})
+    data = textures.pixels(path, s, textures.DXT1, rgba, mips=4)
+    # 8x8 (32 B) + 4x4 (8 B) + 2x2 (8 B) + 1x1 (8 B) = 56 bytes
+    assert len(data) == textures.image_size(8, 8, textures.DXT1, 4) == 56
+
+
+def test_compressed_cubemap_with_mipmaps(tmp_path):
+    from PIL import Image
+
+    from vitakit.builder import assets
+
+    img_path = tmp_path / 'Cube.png'
+    meta_path = tmp_path / 'Cube.png.meta'
+    Image.fromarray(np.full((6 * 8, 8, 4), (100, 150, 200, 255), dtype=np.uint8), 'RGBA').save(img_path)
+    meta_path.write_text(
+        'fileFormatVersion: 2\nguid: 11111111111111111111111111111111\nTextureImporter:\n'
+        '  mipmaps:\n    enableMipMap: 1\n    sRGBTexture: 1\n  isReadable: 0\n  textureType: 0\n'
+        '  textureShape: 2\n  alphaUsage: 0\n  platformSettings:\n'
+        '  - buildTarget: PSP2\n    maxTextureSize: 2048\n    textureFormat: 10\n    overridden: 1\n',
+        encoding='utf-8',
+    )
+    a = assets.Asset('11111111111111111111111111111111', 'Cube.png', '.png', str(meta_path), classes={8900000: 89})
+    st = textures.Stream('test.resS', bytearray())
+    out = textures.cubemap(a, 'test', st, project=tmp_path)
+    assert out['m_Width'] == 8 and out['m_Height'] == 8
+    assert out['m_TextureFormat'] == textures.DXT1
+    assert out['m_MipCount'] == 4
+    assert out['m_CompleteImageSize'] == 56
+    assert out['m_StreamData']['size'] == 6 * 56
+    assert len(st.data) == 6 * 56
+
+
 def test_texture_settings_unset_values_are_unitys_defaults():
     out = textures.texture_settings({'textureSettings': {'filterMode': '-1', 'aniso': '4', 'mipBias': '-100'}})
     assert out == {'m_FilterMode': 1, 'm_Aniso': 4, 'm_MipBias': 0.0, 'm_WrapU': 0, 'm_WrapV': 0, 'm_WrapW': 0}

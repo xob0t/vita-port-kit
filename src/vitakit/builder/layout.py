@@ -16,28 +16,39 @@ With [builder] imported_order = 'guid', imported files' objects go by GUID, then
 import re
 from functools import cache
 
-from . import editor_settings, unityyaml
+from . import editor_settings, hooks, scene, unityyaml
 from .assets import GUID, REF, AssetDB
 from .paths import EDITOR_DATA, OPTIONS, PROJECT
 
 BUILTIN_EXTRA = '0000000000000000f000000000000000'
 BY_GUID = OPTIONS['imported_order'] == 'guid'
 
-# Classes the player never reads: editor data (lighting data, the animator's states and
-# transitions), the prefab object of legacy prefabs, and what the PS Vita lacks (compute shaders,
-# video clips).
-EDITOR_ONLY = {1001, 1120, 196, 72, 329, 115, 244, 1101, 1102, 1107, 1109, 1111}
+# Classes the player never reads: editor data (lighting data, Unity 2020+ LightingSettings, the
+# animator's states and transitions), the prefab object of legacy prefabs, and what the PS Vita lacks
+# (compute shaders, video clips).
+EDITOR_ONLY = {1001, 1120, 196, 72, 329, 115, 244, 1101, 1102, 1107, 1109, 1111, 850595691}
 # Sub-objects an importer makes that are written only when something references them.
 ON_REFERENCE = {213}
-COMPONENT_CLASSES = {1, 4, 20, 23, 33, 58, 60, 61, 81, 82, 95, 96, 102, 120, 124, 166, 167, 168, 169, 198, 199, 212}
-COMPONENT_CLASSES |= {223, 224, 225, 331, 114, 50, 70}
-COMPONENT_CLASSES |= {54, 64, 65, 135, 136, 143}  # 3D physics: Rigidbody, the colliders, CharacterController
+COMPONENT_CLASSES = {
+    1, 4, 20, 23, 33, 50, 54, 58, 59, 60, 61, 64, 65, 70, 81, 82, 95, 96, 102, 108, 111, 114, 120, 124,
+    135, 136, 137, 138, 143, 153, 164, 165, 166, 167, 168, 169, 170, 198, 199, 205, 212, 222, 223, 224,
+    225, 331,
+}  # fmt: skip
 MONOBEHAVIOUR = 114
 
 
 def build_scenes(project=PROJECT):
     settings = unityyaml.meta(project / 'ProjectSettings' / 'EditorBuildSettings.asset')['EditorBuildSettings']
-    return [s for s in settings['m_Scenes'] if s.get('enabled', '1') == '1']
+    scenes = [s for s in settings['m_Scenes'] if s.get('enabled', '1') == '1']
+    extra = hooks.get('extra_scenes')
+    if extra is not None:
+        seen = {s['path'] for s in scenes}
+        for item in extra(project) or ():
+            entry = {'enabled': '1', 'path': item} if isinstance(item, str) else dict(item)
+            if entry['path'] not in seen:
+                scenes.append(entry)
+                seen.add(entry['path'])
+    return scenes
 
 
 def always_included_shaders(project=PROJECT):
@@ -93,10 +104,24 @@ class Layout:
     def __init__(self, project=PROJECT):
         self.db = AssetDB(project)
         self.scenes = build_scenes(project)
+        self.loaded_scenes = {}
+        processor = hooks.get('process_scene')
         self.scene_refs = []
-        for s in self.scenes:
-            text = (project / s['path']).read_text(encoding='utf-8', errors='replace')
-            self.scene_refs.append(set(GUID.findall(text)))
+        self._scene_obj_refs = []
+        for i, s in enumerate(self.scenes):
+            path = project / s['path']
+            text = path.read_text(encoding='utf-8', errors='replace')
+            if processor is not None or '\n--- !u!1001 ' in text:
+                sc = scene.Scene(path, project=project, db=self.db)
+                if processor is not None:
+                    processor(sc, scene.SceneInfo(i, s['path'], project, self.db, self.scenes))
+                self.loaded_scenes[i] = sc
+                obj_refs = sc.all_refs()
+                self._scene_obj_refs.append(obj_refs)
+                self.scene_refs.append({g for g, _ in obj_refs})
+            else:
+                self._scene_obj_refs.append({(g, int(fid)) for fid, g in REF.findall(text)})
+                self.scene_refs.append(set(GUID.findall(text)))
         self.closures = [self.db.closure(refs) for refs in self.scene_refs]
         self.file_of = {}
         resources = {g for g, a in self.db.by_guid.items() if re.search(r'(^|/)Resources/', a.path)}
@@ -144,6 +169,10 @@ class Layout:
         files = ['globalgamemanagers.assets'] + [f'sharedassets{i}.assets' for i in range(len(self.scenes))]
         files.append('resources.assets')
         uses = {}
+        for i, refs in enumerate(self.scene_object_refs(project)):
+            for ref, fid in refs:
+                if ref == BUILTIN_EXTRA:
+                    uses.setdefault(f'sharedassets{i}.assets', set()).add(fid)
         for g, f in self.file_of.items():
             a = self.db.by_guid[g]
             for ref, fid in a.object_refs:
@@ -162,9 +191,7 @@ class Layout:
                 place(fid, f)
 
     def scene_object_refs(self, project):
-        for s in self.scenes:
-            text = (project / s['path']).read_text(encoding='utf-8', errors='replace')
-            yield {(g, int(fid)) for fid, g in REF.findall(text)}
+        return iter(self._scene_obj_refs)
 
     def objects(self, file_name):
         """[(guid, fileID, class ID)] of the assets in a file, in file order (PreloadData not included)."""

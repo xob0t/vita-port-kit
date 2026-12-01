@@ -27,16 +27,31 @@ PRIM = {
     'double': 'double',
     'char': 'UInt16',
 }
-# Unity's own value types: (type name, byte size, version, [(field type, field name, size)])
+# Unity's own value types: (type name, byte size, version, [field...]).
+# A field is (type, name, size), (type, name, size, meta), or (type, name, size, [nested fields...]).
 F = 'float'
+_VECTOR3 = [(F, 'x', 4), (F, 'y', 4), (F, 'z', 4)]
 ENGINE = {
     'Vector2': ('Vector2f', 8, 1, [(F, 'x', 4), (F, 'y', 4)]),
-    'Vector3': ('Vector3f', 12, 1, [(F, 'x', 4), (F, 'y', 4), (F, 'z', 4)]),
+    'Vector3': ('Vector3f', 12, 1, _VECTOR3),
     'Vector4': ('Vector4f', 16, 1, [(F, 'x', 4), (F, 'y', 4), (F, 'z', 4), (F, 'w', 4)]),
     'Quaternion': ('Quaternionf', 16, 1, [(F, 'x', 4), (F, 'y', 4), (F, 'z', 4), (F, 'w', 4)]),
     'Color': ('ColorRGBA', 16, 1, [(F, 'r', 4), (F, 'g', 4), (F, 'b', 4), (F, 'a', 4)]),
     'Rect': ('Rectf', 16, 2, [(F, 'x', 4), (F, 'y', 4), (F, 'width', 4), (F, 'height', 4)]),
     'Color32': ('ColorRGBA', 4, 2, [('unsigned int', 'rgba', 4)]),
+    'Vector2Int': ('int2_storage', 8, 1, [('int', 'x', 4), ('int', 'y', 4)]),
+    'Vector3Int': ('int3_storage', 12, 1, [('int', 'x', 4), ('int', 'y', 4), ('int', 'z', 4)]),
+    'Matrix4x4': ('Matrix4x4f', 64, 1, [(F, f'e{r}{c}', 4) for r in range(4) for c in range(4)]),
+    'Bounds': ('AABB', 24, 1, [('Vector3f', 'm_Center', 12, _VECTOR3), ('Vector3f', 'm_Extent', 12, _VECTOR3)]),
+    'Gradient': (
+        'Gradient',
+        168,
+        2,
+        [('ColorRGBA', f'key{i}', 16, [(F, c, 4) for c in 'rgba']) for i in range(8)]
+        + [('UInt16', f'ctime{i}', 2) for i in range(8)]
+        + [('UInt16', f'atime{i}', 2) for i in range(8)]
+        + [('int', 'm_Mode', 4), ('UInt8', 'm_NumColorKeys', 1), ('UInt8', 'm_NumAlphaKeys', 1, ALIGN)],
+    ),
 }
 
 
@@ -97,9 +112,9 @@ class HashBuilder:
             e = m['e']
             # An array of a user class is labelled with the class name, other arrays are 'vector'
             user = e['k'] == 'struct' and not (e['t'] in ENGINE and e.get('full', '').startswith('UnityEngine.'))
-            # a C# char[] marks the vector itself aligned too (byte[] and others do not)
-            char = e['k'] == 'prim' and e['t'] == 'char'
-            self.add(level, e['t'] if user else 'vector', name, -1, ALIGN if char else 0)
+            # Arrays of sub-4-byte primitives (bool[], byte[], short[], char[]) mark the vector itself aligned.
+            sub4 = e['k'] == 'prim' and e['size'] < 4
+            self.add(level, e['t'] if user else 'vector', name, -1, ALIGN if sub4 else 0)
             # the element run is padded to 4 bytes when it can end unaligned
             unaligned = e['k'] in ('string', 'prim', 'bitfield') or (e['k'] == 'struct' and not user)
             self.add(level + 1, 'Array', 'Array', -1, ALIGN if unaligned else 0)
@@ -108,8 +123,7 @@ class HashBuilder:
         elif k == 'struct' and m['t'] in ENGINE and m.get('full', '').startswith('UnityEngine.'):
             t, size, ver, fields = ENGINE[m['t']]
             self.add(level, t, name, size, 0, ver)
-            for ft, fn, fs in fields:
-                self.add(level + 1, ft, fn, fs)
+            self.engine_fields(fields, level + 1)
         elif k == 'struct':
             start = len(self.out)
             self.add(level, m['t'], name, -1)
@@ -120,6 +134,15 @@ class HashBuilder:
                 self.out[start]['m_ByteSize'] = sum(n['m_ByteSize'] for n in kids)
         else:
             raise ValueError(m)
+
+    def engine_fields(self, fields, level):
+        for item in fields:
+            ft, fn, fs = item[0], item[1], item[2]
+            if len(item) == 4 and isinstance(item[3], list):
+                self.add(level, ft, fn, fs)
+                self.engine_fields(item[3], level + 1)
+            else:
+                self.add(level, ft, fn, fs, item[3] if len(item) == 4 else 0)
 
     def fields(self, fields, level):
         for f in fields:

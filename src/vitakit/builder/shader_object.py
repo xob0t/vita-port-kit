@@ -717,11 +717,30 @@ def tag_list(*tag_dicts):
 # Variants
 
 
+SHORTHAND_EXCLUSIONS = {
+    'nolightmap': {'LIGHTMAP_ON'},
+    'nodynlightmap': {'DYNAMICLIGHTMAP_ON'},
+    'nodirlightmap': {'DIRLIGHTMAP_COMBINED', 'DIRLIGHTMAP_SEPARATE'},
+    'noshadowmask': {'SHADOWS_SHADOWMASK', 'LIGHTMAP_SHADOW_MIXING'},
+    'novertexlights': {'VERTEXLIGHT_ON'},
+    'nofog': {'FOG_LINEAR', 'FOG_EXP', 'FOG_EXP2'},
+    'noshadow': {'SHADOWS_SCREEN', 'SHADOWS_DEPTH', 'SHADOWS_CUBE', 'SHADOWS_SOFT'},
+}
+
+
 def directive_sets(name, args):
     """The keyword sets of one directive, or None if it is not a variant directive."""
     hooks.load()
     if name in SHORTHANDS:
-        return SHORTHANDS[name]
+        excluded = set().union(*(SHORTHAND_EXCLUSIONS.get(a, ()) for a in args))
+        if not excluded:
+            return SHORTHANDS[name]
+        filtered = []
+        for group in SHORTHANDS[name]:
+            kept = [k for k in group if k not in excluded]
+            if kept:
+                filtered.append(kept)
+        return filtered
     # Unity 2020's stage-specific forms (multi_compile_vertex A B) are multi_compile here: the PS Vita's programs
     # get every variant whichever stage they are for.
     if name in ('multi_compile_vertex', 'multi_compile_fragment') and args:

@@ -86,7 +86,7 @@ An unknown key stops the builder.
 | `imported_order` | `"fileid"` | imported files' objects in a serialized file by fileID then GUID; `"guid"` by GUID then fileID |
 | `missing_scripts` | `"error"` | a MonoBehaviour whose script doesn't resolve stops the build; `"empty"` writes it as Unity writes a missing script |
 | `game_controllers` | `false` | AnimatorControllers taken from the game's own files when one of the same name plays the same clips (for newer controllers the builder cannot bake) |
-| `texture_resize` | `false` | textures stored at the importer's `maxTextureSize` and at powers of two when compressed, instead of refusing what 2018.2 would downscale |
+| `texture_resize` | `false` | `false` refuses what 2018.2 would downscale; `"importer"` applies `maxTextureSize` and `nPOTScale` as Unity 2018.2's importer does (leaving `nPOTScale=0` sprites at their own size); `true` also scales every compressed texture to powers of two |
 | `texture_mipmaps` | `true` | `false` stores one level whatever the importer says |
 | `dxt1_punch_alpha` | `false` | DXT1 asked for an image with alpha: one-bit alpha (`bc1a.py`), and RGBA32 instead of RGB24 where the PS Vita cannot compress |
 | `code_module_beside_data` | `false` | `make.py` builds the code module on a thread beside the data pass (`--serial` turns it off for one run) |
@@ -137,6 +137,8 @@ It registers what it provides with `vitakit.builder.hooks.register(name, value)`
 | `lock` | `paths.build_lock` | a module with `ours(name)`, `take(name, holder, wait, process=True)`, `release(name, holder)`; default `vitakit.downgrade.lock` |
 | `texture_repack` | `textures.texture`, `textures.sprite` | a module with `marked(settings)`, `layout(asset_path, settings, (w, h))` and `compose(rgba, layout)` |
 | `ui_sprite_guids` | `textures.uniform_scale` (`texture_resize` only) | `ui_sprite_guids()` -> the GUIDs of the textures UGUI draws |
+| `extra_scenes` | `layout.build_scenes` | `extra_scenes(project)` -> scene paths or `EditorBuildSettings` scene dicts appended after the project's enabled scenes |
+| `process_scene` | `layout.Layout`, `build.Build` | `process_scene(scene, info)`: transforms a loaded `scene.Scene` (editing YAML docs and attaching `scene.SyntheticObject` scene-local assets) in build order before layout, preload and serialization |
 | `il2cpp_patch` | `il2cpp.build` | objects with `patch()`, `compiler_flags()` and `stamp()` to patch `libil2cpp` sources |
 
 The hooks file may also extend the builder's tables before they are read:

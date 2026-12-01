@@ -14,15 +14,12 @@ import sys
 
 import UnityPy
 
-from . import classes, convert, paths, scene, unityyaml
+from . import classes, convert, layout, paths, scene
 from . import scripts as scriptlib
 
 
 def scene_paths():
-    settings = unityyaml.meta(paths.PROJECT / 'ProjectSettings' / 'EditorBuildSettings.asset')
-    return [
-        paths.PROJECT / s['path'] for s in settings['EditorBuildSettings']['m_Scenes'] if s.get('enabled', '1') == '1'
-    ]
+    return [paths.PROJECT / s['path'] for s in layout.build_scenes(paths.PROJECT)]
 
 
 class SceneContext:
@@ -187,7 +184,7 @@ def main():
 
     examples = collections.defaultdict(list)
     for index in args.levels or range(len(scenes)):
-        sc = scene.Scene(scenes[index])
+        sc = scene.Scene(scenes[index], project=paths.PROJECT)
         ours = sc.objects()
         pid_of = {o.doc.file_id: o.path_id for o in ours}
         ctx = SceneContext(pid_of)
@@ -219,8 +216,7 @@ def main():
                     totals[(cid, 'model does not read', script[2], str(error)[:60])] += 1
                     continue
             mine, _ = convert.convert(cid, o.doc.fields, ctx, tree)
-            if cid in classes.FIXUPS:
-                classes.FIXUPS[cid](mine, o.doc, project, sc)
+            classes.fixup(cid, mine, o.doc, project, sc, ctx)
             diffs = []
             same(mine, theirs, ours_sig, ref_sig, '', diffs)
             totals[(cid, 'same' if not diffs else 'differs')] += 1

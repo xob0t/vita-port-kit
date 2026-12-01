@@ -42,6 +42,12 @@ KNOWN = {
     # ui_sprite_guids() -> the guids of the textures whose sprites UGUI draws, stored at one scale (textures.py,
     # texture_resize only).
     'ui_sprite_guids': 'textures.uniform_scale',
+    # extra_scenes(project) -> [path or {'path': ..., 'guid': ..., 'enabled': '1'}]: scenes appended after
+    # EditorBuildSettings.asset's enabled scenes (layout.build_scenes).
+    'extra_scenes': 'layout.build_scenes',
+    # process_scene(scene, info): transforms a loaded scene.Scene in build order before layout, preload and
+    # serialization (layout.Layout, build.Build); may edit YAML docs and attach synthetic scene-local objects.
+    'process_scene': 'layout.Layout, build.Build',
     # il2cpp_patch (many): objects with patch() (edits Unity's libil2cpp sources, inert without its define),
     # compiler_flags() -> str (appended to -O3) and stamp() -> str (into the code module's stamp).
     'il2cpp_patch': 'il2cpp.build',

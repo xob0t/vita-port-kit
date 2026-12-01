@@ -13,6 +13,7 @@ provides the player).
 
 import argparse
 import collections
+import copy
 import sys
 import time
 from dataclasses import dataclass
@@ -113,6 +114,19 @@ class SceneContext(AssetContext):
         return super().pptr(ref, node)
 
 
+def resolve_synthetic_pptrs(value, ctx):
+    """Resolve any YAML-style {'fileID': ...} PPtr dicts inside a SyntheticObject's release data."""
+    if isinstance(value, dict):
+        if 'fileID' in value and len(value) <= 3 and set(value) <= {'fileID', 'guid', 'type'}:
+            return ctx.pptr(value, None)
+        return {k: resolve_synthetic_pptrs(v, ctx) for k, v in value.items()}
+    if isinstance(value, list):
+        return [resolve_synthetic_pptrs(v, ctx) for v in value]
+    if isinstance(value, tuple):
+        return tuple(resolve_synthetic_pptrs(v, ctx) for v in value)
+    return value
+
+
 class Build:
     def __init__(self, out, platform='vita'):
         hooks.load()
@@ -127,7 +141,7 @@ class Build:
         self.files = [*shared, 'resources.assets', 'globalgamemanagers.assets']
         self.placement = Placement(self.layout, self.files)
         self.scripts = scriptlib.Scripts(self.root)
-        self.project = classes.Project(self.root)
+        self.project = classes.Project(self.root, db=self.layout.db)
         self.entries = managers.monoscripts(self.layout, self.root)
         self.monoscripts = managers.monoscript_ids(self.entries)
         managers.register(self.placement, self.entries)
@@ -145,17 +159,22 @@ class Build:
             asm, ns, name = script
             return typehash.script_id(name, ns, asm), typehash.script_hash(model, version), self.monoscripts[script]
 
-        self.hashes = TypeHashes(script_info, self.texture_sprite_hashes(self.target.default_resources))
+        overrides = (
+            managers.player_type_hashes()
+            if platform == 'vita'
+            else self.texture_sprite_hashes(self.target.default_resources)
+        )
+        self.hashes = TypeHashes(script_info, overrides)
 
     @staticmethod
     def texture_sprite_hashes(player=TARGETS['vita'].default_resources):
-        """Texture2D and Sprite type hashes. UnityPy's TPK trees for these two differ from the
+        """Texture2D, Mesh and Sprite type hashes. UnityPy's TPK trees for these differ from the
         player's, so they come from the player's own unity default resources."""
         from .container import parse_serialized
 
         out = {}
         for t in parse_serialized(player.read_bytes()).types:
-            if t.class_id in (28, 213):
+            if t.class_id in (28, 43, 213):
                 out[t.class_id] = t.old_type_hash
         return out
 
@@ -167,23 +186,31 @@ class Build:
 
     def level(self, index):
         name = f'level{index}'
-        sc = scenelib.Scene(self.root / self.layout.scenes[index]['path'])
+        sc = self.layout.loaded_scenes.get(index)
+        if sc is None:
+            sc = scenelib.Scene(self.root / self.layout.scenes[index]['path'], project=self.root, db=self.layout.db)
         objects = sc.objects()
         pid_of = {o.doc.file_id: o.path_id for o in objects}
         ctx = SceneContext(self.placement, name, pid_of, self.scripts, self.monoscripts)
-        mbs = [o.doc for o in objects if o.doc.class_id == 114]
+        mbs = [o.doc for o in objects if o.doc.class_id == 114 and not isinstance(o.doc, scenelib.SyntheticObject)]
         self.scripts.load_models({self.scripts.resolve(d.fields['m_Script'], d.fields) for d in mbs} - {None})
         out = SerializedWriter(name, self.target.platform)
         for o in objects:
             cid, doc = o.doc.class_id, o.doc
+            if isinstance(doc, scenelib.SyntheticObject):
+                data = resolve_synthetic_pptrs(copy.deepcopy(doc.data), ctx)
+                if doc.stream_data is not None and cid == 28:
+                    data['image data'] = b''
+                    data['m_StreamData'] = imported.stream(self, name).add(doc.stream_data)
+                out.add(o.path_id, cid, data, doc.tree, doc.script)
+                continue
             tree, script = None, None
             if cid == 114:
                 script = self.scripts.resolve(doc.fields['m_Script'], doc.fields)
                 tree = self.script_tree(script)
             ctx.fields = doc.fields
             data, _ = convert.convert(cid, doc.fields, ctx, tree)
-            if cid in classes.FIXUPS:
-                classes.FIXUPS[cid](data, doc, self.project, sc)
+            classes.fixup(cid, data, doc, self.project, sc, ctx)
             out.add(o.path_id, cid, data, tree, script)
         return out.write(self.hashes)
 
@@ -325,6 +352,7 @@ def write_all(build, only=frozenset(), compare_files=False):
             files.note(f'level{i}')
             start = time.time()
             done(f'level{i}', build.level(i), start)
+            write_streams(build, [f'level{i}.resS'], compare_files)
         for name in shared:
             files.note(name)
             start = time.time()
