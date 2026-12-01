@@ -89,4 +89,7 @@ An SDK that `SCE_PSP2_SDK_DIR` already names stays where it is.
 
 ## License
 
-MIT, see LICENSE. The USCSandbox patches are GPL-3.0 and the HEVAG table comes from vgmstream. THIRD_PARTY_NOTICES has their terms.
+GPL-3.0 or later, see LICENSE.
+A port that uses the kit must be released under the GPL too, with its source, when it is distributed.
+The license covers the kit and the ports, not the games they read.
+The HEVAG table comes from vgmstream; THIRD_PARTY_NOTICES has its terms.

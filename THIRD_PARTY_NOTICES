@@ -1,7 +1,7 @@
 Third-party notices
 
-The kit is under the MIT license in LICENSE. The parts below carry their own terms, which this
-file reproduces or states.
+The kit is under the GNU General Public License version 3 or later in LICENSE. The parts below
+come from other projects; this file names them and reproduces or states their terms.
 
 
 1. src/vitakit/assets/patches/uscsandbox-*.patch: GPL-3.0
@@ -14,8 +14,7 @@ These patches change USCSandbox (https://github.com/nesrak1/USCSandbox), the sha
 the pipeline downloads at a pinned commit. USCSandbox has no license file of its own and reworks
 code from AssetRipper (https://github.com/AssetRipper/AssetRipper), which is under the GNU General
 Public License version 3. The patches are offered under the GNU General Public License version 3
-(GPL-3.0), like the code they modify, and are not covered by the MIT license in LICENSE. The
-license text is at https://www.gnu.org/licenses/gpl-3.0.txt.
+(GPL-3.0), like the code they modify and like the rest of the kit. The license text is in LICENSE.
 
 The kit holds no USCSandbox code. The pipeline downloads USCSandbox at a pinned commit
 (vitakit.common.USCSANDBOX_COMMIT) and applies the patches on the machine that builds
