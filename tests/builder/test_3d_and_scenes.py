@@ -368,11 +368,25 @@ def test_check_levels_runs_process_scene_and_signatures_synthetic(tmp_path, monk
         encoding='utf-8',
     )
     monkeypatch.setattr(paths, 'PROJECT', tmp_path)
+    seen_info = []
+
+    def proc(sc, info):
+        seen_info.append(info)
+        sc.add_synthetic(43, {'m_Name': 'BakedMesh'})
+
+    sentinel_db = object()
+    entries = [{'path': 'Assets/S.unity', 'enabled': True}]
     try:
         hooks.reset()
         hooks._loaded = True
-        hooks.register('process_scene', lambda sc, _info: sc.add_synthetic(43, {'m_Name': 'BakedMesh'}))
-        sc = check_levels.load_scene(0, [{'path': 'Assets/S.unity', 'enabled': True}])
+        hooks.register('process_scene', proc)
+        sc = check_levels.load_scene(0, entries, db=sentinel_db)
+        assert len(seen_info) == 1
+        assert seen_info[0].index == 0
+        assert seen_info[0].path == 'Assets/S.unity'
+        assert seen_info[0].project == tmp_path
+        assert seen_info[0].db is sentinel_db
+        assert seen_info[0].scenes == entries
         objs = sc.objects()
         sigs = check_levels.yaml_signatures(objs, lambda _r: ('', ''))
         assert (43, 'BakedMesh', 0) in sigs.values()

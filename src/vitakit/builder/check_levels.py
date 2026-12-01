@@ -25,11 +25,11 @@ def scene_paths():
 
 def load_scene(index, scene_entries, db=None):
     """Load one scene and run the port's process_scene hook when registered, matching Layout/Build."""
-    rel_paths = [s['path'] for s in scene_entries]
-    sc = scene.Scene(paths.PROJECT / rel_paths[index], project=paths.PROJECT, db=db)
+    rel_path = scene_entries[index]['path']
+    sc = scene.Scene(paths.PROJECT / rel_path, project=paths.PROJECT, db=db)
     hook = hooks.get('process_scene')
     if hook is not None:
-        hook(sc, scene.SceneInfo(index, rel_paths[index], rel_paths, paths.PROJECT, db))
+        hook(sc, scene.SceneInfo(index=index, path=rel_path, project=paths.PROJECT, db=db, scenes=scene_entries))
     return sc
 
 
