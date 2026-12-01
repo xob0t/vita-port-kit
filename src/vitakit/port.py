@@ -21,6 +21,7 @@ The root is found from VITAKIT_PORT_ROOT, else by walking up from the running sc
 directory, to the first folder with a port.toml. Worktrees work the same way, since each has its own port.toml.
 """
 
+import contextlib
 import os
 import sys
 import tomllib
@@ -139,3 +140,15 @@ def current():
     if _port is None:
         _port = load()
     return _port
+
+
+@contextlib.contextmanager
+def use(port_obj):
+    """Temporarily bind `current()` to `port_obj` and restore the previous binding on exit."""
+    global _port
+    previous = _port
+    _port = port_obj
+    try:
+        yield port_obj
+    finally:
+        _port = previous

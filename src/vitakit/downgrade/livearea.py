@@ -31,6 +31,7 @@ What goes into each image is the port's, in one of two ways:
 import argparse
 import hashlib
 import importlib
+import importlib.util
 import json
 import sys
 import urllib.request
@@ -129,9 +130,22 @@ def custom():
     name = table().get('module')
     if not name:
         return None
-    here = str(port.current().tools / 'downgrade')
-    if here not in sys.path:
-        sys.path.insert(0, here)
+    here = (port.current().tools / 'downgrade').resolve()
+    existing = sys.modules.get(name)
+    mod_file = here / f'{name}.py'
+    if existing is not None:
+        existing_file = getattr(existing, '__file__', None)
+        if existing_file and Path(existing_file).resolve().is_relative_to(here):
+            return existing
+        if mod_file.is_file():
+            spec = importlib.util.spec_from_file_location(name, mod_file)
+            if spec and spec.loader:
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                return module
+    here_str = str(here)
+    if here_str not in sys.path:
+        sys.path.insert(0, here_str)
     return importlib.import_module(name)
 
 

@@ -79,9 +79,9 @@ def build_script():
         'psp2AppVersion': app_version(),
     }
     if trophies.configured(PORT):
-        trophy_set = trophies.load(PORT)
-        values['psp2NPCommsID'] = trophy_set.np_comm_id
-        values['psp2NPTrophyPackPath'] = trophies.trp_relpath(trophy_set.np_comm_id).as_posix()
+        comm_id = trophies.np_comm_id(PORT)
+        values['psp2NPCommsID'] = comm_id
+        values['psp2NPTrophyPackPath'] = trophies.trp_relpath(comm_id).as_posix()
     return values
 
 

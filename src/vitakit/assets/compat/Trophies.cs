@@ -108,7 +108,7 @@ namespace KitCompat
             Start();
         }
 
-        // Public API: unlock a trophy by its game achievement key (from port.toml [[trophies.items]]).
+        // Public API: unlock a trophy by its game achievement key (from Media/Plugins/trophies.tsv).
         public static void Unlock(string key)
         {
             if (Application.platform != RuntimePlatform.PSP2 || disabled || string.IsNullOrEmpty(key)) return;

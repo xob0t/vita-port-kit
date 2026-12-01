@@ -126,7 +126,7 @@ vita = "builder"                  # use "editor" if building the Vita player thr
 ```
 
 See `docs/downgrade.md` and `docs/builder.md` for every optional key in `[downgrade]`, `[builder]`, `[vita]`, `[setup]`, `[paths]`, `[doctor]` and `[livearea]`.
-To add PS Vita trophies, add a `[trophies]` table (`np_comm_id`, `policy`, `version`, `title`, `detail`, `icon`, optional `[trophies.platinum]`, and `[[trophies.items]]` entries with `id`, `key`, `grade`, `hidden`, `name`, `detail` and `icon`); see `docs/trophies.md`.
+To add PS Vita trophies, add a `[trophies]` table (`np_comm_id`, `policy`, optional `[trophies.platinum]`, and optional `[trophies.overrides.<key>]` entries) and commit the generated `trophies.lock` ID table; achievement names, descriptions, and icons are fetched from Steam on the user's machine at build time and are never committed in the port (see `docs/trophies.md`).
 
 ## 5. Add the entry-point shims
 
