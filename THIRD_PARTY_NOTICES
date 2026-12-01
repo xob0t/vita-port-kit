@@ -1,0 +1,63 @@
+Third-party notices
+
+The kit is under the MIT license in LICENSE. The parts below carry their own terms, which this
+file reproduces or states.
+
+
+1. src/vitakit/assets/patches/uscsandbox-*.patch: GPL-3.0
+
+src/vitakit/assets/patches/uscsandbox-swizzle.patch
+src/vitakit/assets/patches/uscsandbox-staterefs.patch
+src/vitakit/assets/patches/uscsandbox-tiers.patch
+
+These patches change USCSandbox (https://github.com/nesrak1/USCSandbox), the shader decompiler
+the pipeline downloads at a pinned commit. USCSandbox has no license file of its own and reworks
+code from AssetRipper (https://github.com/AssetRipper/AssetRipper), which is under the GNU General
+Public License version 3. The patches are offered under the GNU General Public License version 3
+(GPL-3.0), like the code they modify, and are not covered by the MIT license in LICENSE. The
+license text is at https://www.gnu.org/licenses/gpl-3.0.txt.
+
+The kit holds no USCSandbox code. The pipeline downloads USCSandbox at a pinned commit
+(vitakit.common.USCSANDBOX_COMMIT) and applies the patches on the machine that builds
+(vitakit.downgrade.rules.shaders.uscsandbox).
+
+
+2. src/vitakit/builder/hevag.py: vgmstream's HEVAG coefficients
+
+The 128 four-tap predictor coefficients in hevag.py (TABLE) and its decoder model are vgmstream's
+(https://github.com/vgmstream/vgmstream, src/coding/psv_decoder.c, hevag_coefs_f), written in
+units of 1/8192. vgmstream's license:
+
+Copyright (c) 2008-2025 Adam Gashlin, Fastelbja, Ronny Elfert, bnnm,
+                        Christopher Snowhill, NicknineTheEagle, bxaimc,
+                        Thealexbarney, CyberBotX, EdnessP, et al
+
+Portions Copyright (c) 2004-2008, Marko Kreen
+Portions Copyright 2001-2007  jagarl / Kazunori Ueno <jagarl@creator.club.ne.jp>
+Portions Copyright (c) 1998, Justin Frankel/Nullsoft Inc.
+Portions Copyright (C) 2006 Nullsoft, Inc.
+Portions Copyright (c) 2005-2007 Paul Hsieh
+Portions Copyright (C) 2000-2004 Leshade Entis, Entis-soft.
+Portions Public Domain originating with Sun Microsystems
+
+Permission to use, copy, modify, and distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+
+3. Not included
+
+The kit holds no game's files; a port's pipeline reads them from the installed copy. Unity (its
+editors, its PS Vita module, its built-in shader source), the PS Vita SDK, AssetRipper,
+USCSandbox, LZ4 r131 (whose sources the builder downloads and compiles when gcc is on the PATH),
+Mono.Cecil, the .NET SDK, 7-Zip, unigate, vita-parse-core, vgmstream and the other tools the kit
+calls are downloaded at pinned versions or used where they are installed, and you obtain them
+under their own terms.

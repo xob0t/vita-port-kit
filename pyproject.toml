@@ -1,0 +1,50 @@
+[project]
+name = "vitakit"
+version = "0.1.0"
+description = "Shared code and tooling for the PS Vita ports of PC Unity games"
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES"]
+requires-python = ">=3.12"
+dependencies = [
+    # The builder (vitakit.builder): the class libraries' metadata (il2cpp.py, clrmeta.py), Unity's LZ4 blocks, the
+    # textures (DXT with quicktex, else UnityPy's etcpak), the audio (soundfile decodes .ogg), the project's YAML.
+    "dnfile>=0.18.0",
+    "lz4>=4.4.5",
+    "numpy>=2.5.3",
+    # livearea.py composes the LiveArea art; the builder's textures.
+    "pillow>=12.3.0",
+    "pycryptodome>=3.24.0",  # MD4 (bundles.py, scripts.py, typehash.py): hashlib has none
+    # vita.py crashes --pull reads the dump with vita-parse-core, which imports elftools.common.py3compat; later
+    # releases removed it.
+    "pyelftools==0.29",
+    "pyyaml>=6.0.3",
+    "quicktex>=0.3.1",
+    "rich>=15.0.0",
+    "soundfile>=0.14.0",
+    # Downloads check TLS with Windows' certificate store (common.py).
+    "truststore>=0.10",
+    # The player data, sprite sheets, textures and atlases; pinned to the version the ports' rules were written against.
+    "unitypy==1.25.3",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/vitakit"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.16.10",
+]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.format]
+quote-style = "single"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "UP", "B", "SIM", "C4", "PIE", "PERF", "RUF"]
