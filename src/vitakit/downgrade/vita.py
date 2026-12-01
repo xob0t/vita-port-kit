@@ -81,18 +81,19 @@ FTP_PORT, COMMAND_PORT = 1337, 1338  # VitaShell's or vitacompanion's FTP server
 
 def console():
     """port.toml's [vita]: title_id (e.g. EXMP00001), data_folder (the compat code's folder under ux0:data:
-    args.txt and log.txt; default the slug), saves_folder (the game's saves and persistentDataPath; default
+    args.txt and log.txt; default the port's flag), saves_folder (the game's saves and persistentDataPath; default
     data_folder), test_saves (true: a scripted launch keeps its saves in <data_folder>/test unless
-    -<slug>-real-saves)."""
+    -<flag>-real-saves)."""
     p = port.current()
     vita = p.section('vita')
-    data = vita.get('data_folder', p.game.slug)
+    flag = p.flag
+    data = vita.get('data_folder', flag)
     return {
         'title_id': engine.title_id(),
         'remote': f'ux0:/data/{data}',
         'saves': f'ux0:/data/{vita.get("saves_folder", data)}',
         'test_saves': vita.get('test_saves', False),
-        'flag': f'-{p.game.slug}-',
+        'flag': f'-{flag}-',
     }
 
 
@@ -644,14 +645,70 @@ def sync_files(build: Path):
             write_manifest(local)
             if name == MODULE:
                 keep_symbols(build)
-        # Whole: only the build's files, each as sent or found.
-        files = {name: files[name] for name in names if name in files}
-        if changed or record is None or record.get('state') != 'clean' or files != recorded:
+        # The files an earlier build had and this one doesn't (a plugin or bundle since dropped): only the
+        # ones the record lists, which a sync or install put there, never anything else in the app's folder.
+        gone = sorted(set(recorded) - set(names))
+        removed, failed_deletes = 0, []
+        for name in gone:
+            if name in listed and name not in files:
+                old = recorded.get(name)
+                old_digest = old[0] if isinstance(old, list) and old else ''
+                files[name] = [old_digest, *listed[name]]
+        if any(name in listed for name in gone) and (changed or record is None or record.get('state') != 'clean'):
+            write_record(connection, 'syncing', files)
+        for name in gone:
+            if name not in listed:
+                files.pop(name, None)
+                continue
+            target = f'{app}/{name}'
+            deleted = False
+            facts = None
+            for attempt in range(3):
+                try:
+                    connection.delete(target)
+                    deleted = True
+                    break
+                except ftplib.error_perm as error:
+                    # 550 may mean already gone, or a file the console refused to delete: check whether it is listed.
+                    try:
+                        facts = file_facts(connection, target)
+                    except ftplib.error_perm:
+                        facts = None
+                    if facts is None:
+                        deleted = True
+                    else:
+                        log(f'{name}: could not remove ({error}); keeping it in the record')
+                    break
+                except FTP_ERRORS as error:
+                    if attempt == 2:
+                        raise
+                    log(f'{name}: {error!r}; reconnecting')
+                    with contextlib.suppress(OSError):
+                        connection.close()
+                    time.sleep(5)
+                    connection = ftp()
+            if deleted:
+                files.pop(name, None)
+                removed += 1
+                write_record(connection, 'syncing', files)
+            else:
+                old = recorded.get(name)
+                old_digest = old[0] if isinstance(old, list) and old else ''
+                files[name] = [old_digest, *facts]
+                local[name] = old_digest
+                failed_deletes.append(name)
+        # Whole: the build's files (each as sent or found), plus any removed file whose delete failed.
+        files = {name: files[name] for name in (*names, *failed_deletes) if name in files}
+        if changed or removed or record is None or record.get('state') != 'clean' or files != recorded:
             write_record(connection, 'clean', files)
         write_manifest(local)
     finally:
         connection.close()
-    log(f'Synced {changed} of {total} files to {app}')
+    log(
+        f'Synced {changed} of {total} files to {app}'
+        + (f', removed {removed} no longer in the build' if removed else '')
+        + (f', {len(failed_deletes)} could not be removed' if failed_deletes else '')
+    )
 
 
 # Copies of the IL2CPP module's symbols, one per build sent to the console, named by the module's
@@ -1055,10 +1112,30 @@ def launch_game():
     return command(f'{KEEP_AWAKE}; launch {engine.title_id()}')
 
 
+ARGS_WORD = re.compile(r'"([^"]*)"|(\S+)')
+
+
+def split_args(text):
+    """Splits an args.txt line the way ProbeFiles.Args does: "quoted words" stay whole, other runs split on
+    whitespace."""
+    return [m.group(1) if m.group(1) is not None else m.group(2) for m in ARGS_WORD.finditer(text)]
+
+
 def args_line(flags):
-    """Flags as args.txt takes them: Flags.cs splits its first line at spaces and tabs, so a value can't
-    hold a space; `args "-example-heartbeat 5"` is two words."""
-    words = [w for flag in flags for w in flag.split()]
+    """Flags as args.txt takes them: ProbeFiles.Args splits on whitespace and keeps "quoted words" whole, so a
+    non-flag value containing whitespace is wrapped in double quotes (double quotes inside an argument are refused,
+    since the C# parser has no escaping). An element starting with '-' that contains whitespace is split into words,
+    so `args "-example-heartbeat 5"` is still two words."""
+    words = []
+    for flag in flags:
+        if '"' in flag:
+            raise ValueError(f'args.txt cannot hold double quotes: {flag!r}')
+        if flag.startswith('-'):
+            words.extend(flag.split())
+        elif any(c.isspace() for c in flag):
+            words.append(f'"{flag}"')
+        elif flag:
+            words.append(flag)
     return ' '.join(words)
 
 
@@ -1202,13 +1279,16 @@ def dispatch(args):
         sys.stdout.buffer.write(('\n'.join(lines[-args.tail :] if args.tail else lines) + '\n').encode('utf-8'))
         sys.stdout.flush()
     if args.command == 'args':
-        line = show_args() if args.show else set_args(args.rest)
+        try:
+            line = show_args() if args.show else set_args(args.rest)
+        except ValueError as error:
+            sys.exit(f'args: {error}')
         settings = console()
         if line and not args.show and settings['test_saves']:
             real = f'{settings["flag"]}real-saves'
             print(
                 f"WARNING: the launch that reads these flags plays on the player's own saves ({real})"
-                if real in line.split()
+                if real in split_args(line)
                 else f"the launch that reads these flags keeps its saves in {settings['remote']}/test, not the player's"
             )
         print('args.txt: ' + (line or '(empty)'))

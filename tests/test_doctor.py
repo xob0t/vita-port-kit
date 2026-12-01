@@ -169,3 +169,32 @@ def test_preflight_and_stage_checks(make_port, monkeypatch, tmp_path):
     with pytest.raises(SystemExit) as exc:
         doctor.preflight('build', 'vita', 'mono', tmp_path)
     assert exc.value.code == 1
+
+
+def test_check_assetripper_custom_port_path(make_port, kit_home, monkeypatch, tmp_path):
+    stock = kit_home / f'assetripper-{doctor.ASSETRIPPER_VERSION}' / 'AssetRipper.GUI.Free.exe'
+    stock.parent.mkdir(parents=True)
+    stock.write_bytes(b'stock')
+    monkeypatch.setattr(doctor, 'ASSETRIPPER', stock)
+
+    # Default port uses the stock copy in the kit home.
+    make_port('')
+    default = doctor.check_assetripper()
+    assert default.ok
+    assert str(stock.parent) in default.detail
+
+    # Port with [paths] assetripper checks that file, NOT the stock copy.
+    root = make_port('[paths]\nassetripper = "tools/external/ar-patched/AssetRipper.GUI.Free.exe"\n')
+    custom = root / 'tools' / 'external' / 'ar-patched' / 'AssetRipper.GUI.Free.exe'
+    missing = doctor.check_assetripper()
+    assert not missing.ok
+    assert str(custom) in missing.detail
+    rip_checks = doctor.stage_checks('rip', 'vita', 'mono', tmp_path)
+    ar_check = next(c for c in rip_checks if 'AssetRipper' in c.name)
+    assert not ar_check.ok and str(custom) in ar_check.detail
+
+    custom.parent.mkdir(parents=True)
+    custom.write_bytes(b'patched')
+    present = doctor.check_assetripper()
+    assert present.ok
+    assert str(custom) in present.detail

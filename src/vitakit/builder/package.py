@@ -16,6 +16,8 @@ import struct
 import sys
 from pathlib import Path
 
+from vitakit import common, trophies
+
 from . import editor_settings, paths
 
 PLATFORM_NATIVE_LINK = """<linker>
@@ -42,6 +44,29 @@ def player_settings():
     return editor_settings.player_settings()
 
 
+TRUNCATED_SFO_KEYS = frozenset({'STITLE', 'TITLE'})
+
+
+def _sfo_string(key, value, size):
+    """Encode a param.sfo string entry into `size` bytes (NUL-terminated, padded with NULs).
+    Display titles (STITLE, TITLE) truncate at a UTF-8 character boundary with a warning;
+    identifiers raise ValueError when they exceed `size`."""
+    if size < 1:
+        raise ValueError(f'param.sfo {key}: max length must be at least 1, got {size}')
+    encoded = value.encode('utf-8')
+    if len(encoded) + 1 > size:
+        if key in TRUNCATED_SFO_KEYS:
+            truncated = encoded[: size - 1].decode('utf-8', errors='ignore')
+            common.log(
+                f'WARNING: param.sfo {key} ({value!r}) exceeds {size - 1} UTF-8 bytes; truncated to {truncated!r}'
+            )
+            encoded = truncated.encode('utf-8')
+        else:
+            raise ValueError(f'param.sfo {key} ({value!r}) is {len(encoded) + 1} bytes, max {size}')
+    raw = encoded + b'\0'
+    return raw.ljust(size, b'\0'), len(raw)
+
+
 def sfo(entries):
     """A param.sfo from (key, value, max length) entries: strings are UTF-8 with a terminator,
     padded to their max length; ints are 32-bit."""
@@ -51,9 +76,8 @@ def sfo(entries):
         if isinstance(value, int):
             raw, fmt, length = struct.pack('<I', value), 0x0404, 4
         else:
-            raw = value.encode() + b'\0'
-            fmt, length = 0x0204, len(raw)
-            raw = raw.ljust(size, b'\0')
+            raw, length = _sfo_string(key, value, size)
+            fmt = 0x0204
         table += struct.pack('<HHIII', len(keys), fmt, length, size, len(data))
         keys += key.encode() + b'\0'
         data += raw
@@ -121,6 +145,7 @@ def vita_folder(out):
     shutil.copyfile(player / 'Media' / 'Resources' / resources, media / 'Resources' / resources)
     (media / 'boot.config').write_text(BOOT_CONFIG, encoding='ascii', newline='\n')
     (media / 'platform_native_link.xml').write_text(PLATFORM_NATIVE_LINK, encoding='ascii', newline='\n')
+    trophies.install(out, paths.PORT)
 
 
 def compare(out):

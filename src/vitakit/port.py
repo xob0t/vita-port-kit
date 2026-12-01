@@ -78,14 +78,35 @@ class Port:
         [livearea], [setup], [paths], [vita] (docs/downgrade.md lists the keys the kit reads)."""
         return self.extra.get(name, {})
 
+    @property
+    def flag(self):
+        """The probe flag stem and default ux0:data folder: [assets] flag, else [assets] prefix in lower case (matching
+        rendered compat C#), else [game] slug."""
+        table = self.section('assets')
+        return table.get('flag') or table.get('prefix', '').lower() or self.game.slug
+
+
+_PACKAGE_ROOT = Path(__file__).resolve().parent
+
+
+def _skip_script(script: Path):
+    """Ignore sys.argv[0] when it points into the vitakit package itself, site-packages or a .venv (e.g. `python -m
+    vitakit...` run from another checkout's virtual environment), so cwd selects the port."""
+    if script.is_relative_to(_PACKAGE_ROOT):
+        return True
+    parts = {part.lower() for part in script.parts}
+    return bool(parts & {'site-packages', 'dist-packages', '.venv'})
+
 
 def _candidates():
     if explicit := os.environ.get('VITAKIT_PORT_ROOT'):
-        yield Path(explicit)
+        yield Path(explicit).resolve()
         return
     if sys.argv and sys.argv[0] and sys.argv[0] not in ('-c', '-m'):
-        yield Path(sys.argv[0]).resolve().parent
-    yield Path.cwd()
+        script = Path(sys.argv[0]).resolve()
+        if not _skip_script(script):
+            yield script.parent
+    yield Path.cwd().resolve()
 
 
 def find_root():

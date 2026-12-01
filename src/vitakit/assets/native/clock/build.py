@@ -18,8 +18,8 @@ Where things are:
     the SDK         --sdk, else SCE_PSP2_SDK_DIR (the process's, else the user's or the machine's as stored in the
                     registry, for a shell opened before setup set it), else <vitakit home>/psp2-sdk/sdk
                     (vitakit.common.vita_sdk, as the builder and setup)
-    Unity's data    --unity-data, else VITAKIT_UNITY_DATA, else the port's target editor (vitakit.home.EDITORS, or
-                    <vitakit home>/unity-<version>): its PSP2Player's Il2CppAssemblies_stub_weak.a
+    Unity's data    --unity-data, else VITAKIT_UNITY_DATA, else <vitakit home>/unity-<version> or vitakit.home.EDITORS
+                    (preferring the candidate that has PSP2Player's Il2CppAssemblies_stub_weak.a)
     the output      --out, else VITAKIT_NATIVE_OUT, else <port>/work/native/clock (junctions resolved)
     the names       --prefix (e.g. Example), else the port's port.toml [assets] (vitakit.assets.Names.of)
 
@@ -104,13 +104,19 @@ def sdk_dir(explicit=None):
     return Path(explicit) if explicit else common.vita_sdk()
 
 
+WEAK_STUB = Path('PlaybackEngines') / 'PSP2Player' / 'Data' / 'Modules' / 'Il2CppAssemblies_stub_weak.a'
+
+
 def unity_data(version, explicit=None, environ=None):
     """Unity's Editor/Data folder for this version: see the module's doc."""
     environ = os.environ if environ is None else environ
     if value := explicit or environ.get('VITAKIT_UNITY_DATA'):
         return Path(value)
-    candidates = [home.EDITORS / version / 'Editor' / 'Data', home.tool(f'unity-{version}') / 'Editor' / 'Data']
-    return next((c for c in candidates if c.is_dir()), candidates[0])
+    candidates = [home.tool(f'unity-{version}') / 'Editor' / 'Data', home.EDITORS / version / 'Editor' / 'Data']
+    return next(
+        (c for c in candidates if (c / WEAK_STUB).is_file()),
+        next((c for c in candidates if c.is_dir()), candidates[0]),
+    )
 
 
 def out_dir(explicit=None, environ=None, port=None):

@@ -10,7 +10,7 @@ builds like one it saved.
 
 import functools
 
-from vitakit import common, version
+from vitakit import common, trophies, version
 
 from . import unityyaml
 from .paths import OPTIONS, PORT, PROJECT
@@ -66,17 +66,23 @@ def app_version():
 
 def build_script():
     """What the port's DowngradeBuild.cs sets before a PS Vita build (the IL2CPP arguments it adds are il2cpp.py's):
-    port.toml's [builder] content_id, short_title (default: the game's name) and memory_expansion_mode, and the app
-    version (app_version; the pipeline passes the editor the same value as -vitaAppVersion)."""
+    port.toml's [builder] content_id, short_title (default: the game's name) and memory_expansion_mode, the app
+    version (app_version; the pipeline passes the editor the same value as -vitaAppVersion), and the [trophies] NP
+    communications ID and trophy pack path when configured."""
     content_id = OPTIONS['content_id']
     if not content_id:
         raise RuntimeError('port.toml [builder] content_id is not set (e.g. "IV0000-ABCD00001_00-GAMEVITA00000000")')
-    return {
+    values = {
         'psp2ContentID': content_id,
         'psp2ShortTitle': OPTIONS['short_title'] or PORT.game.name,
         'psp2MemoryExpansionMode': str(OPTIONS['memory_expansion_mode']),
         'psp2AppVersion': app_version(),
     }
+    if trophies.configured(PORT):
+        trophy_set = trophies.load(PORT)
+        values['psp2NPCommsID'] = trophy_set.np_comm_id
+        values['psp2NPTrophyPackPath'] = trophies.trp_relpath(trophy_set.np_comm_id).as_posix()
+    return values
 
 
 def with_defaults(fields, defaults):

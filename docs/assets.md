@@ -59,8 +59,9 @@ There is no fixed kit list: each port lists the kit files it uses (`kit:...`) al
 | `compat/Video.cs` | `UnityEngine.Video` shims on clip assets |
 | `compat/TextCore.cs` | `UnityEngine.TextCore` font data shims |
 | `compat/RewiredPlatform.cs` | Rewired platform detection on the PS Vita |
-| `compat/Clock.cs` | CPU, GPU, bus and crossbar clocks through `KitClock`; keeper thread with per-clock settle and failure tracking |
-| `compat/PowerWatch.cs` | Suspend/resume hold for the clock keeper using `Stopwatch` and Unity's `OnApplicationPause` / `OnApplicationFocus` (avoids Vita's frozen `DateTime.UtcNow`) |
+| `compat/Clock.cs` | CPU, GPU, bus and crossbar clocks through `KitClock`; keeper thread with RTC wake/stale/`Epoch` guards, per-clock settle and failure tracking |
+| `compat/PowerWatch.cs` | Suspend/resume hold for the clock keeper and trophy queue combining `sceRtcGetCurrentTick` jump detection, `Epoch`, Unity's `OnApplicationPause` / `OnApplicationFocus` and a `Stopwatch` settle timer (avoids Vita's frozen `DateTime.UtcNow`; RTC import is guarded off Windows) |
+| `compat/Trophies.cs` | PS Vita trophies through `KitTrophy` (`-kit-trophies`, setup polling, 128-bit unlocked cache, background queue respecting `PowerWatch.Hold`, no-op on Windows) |
 | `compat/Gc.cs` | GC hold and scene-change collection on the PS Vita |
 | `compat/Prof.cs` | `KIT_PROF=1` frame method timing (`-kit-prof-long`, `-kit-prof-top`) |
 | `compat/Phases.cs` | `-kit-phases`: player-loop step timing |
@@ -68,6 +69,8 @@ There is no fixed kit list: each port lists the kit files it uses (`kit:...`) al
 | `compat/SpriteBench.cs` | `-kit-sprite-bench` |
 | `compat/Census.cs`, `GpuBisect.cs`, `Trace.cs`, `VSync.cs` | Opt-in probes and vsync rule |
 | `compat/Clips.cs`, `Fades.cs`, `Offline.cs`, `RewiredInput.cs`, `RewiredTrim.cs`, `TouchInput.cs` | Opt-in runtime companions for corresponding rewriter passes |
+
+The combined RTC jump detection and `Stopwatch` suspend/resume hold in `compat/PowerWatch.cs` and `compat/Clock.cs` still needs a console sleep/resume test on PS Vita hardware.
 
 ### The assembly rewriter (`DowngradeAssemblies.exe`)
 
@@ -94,20 +97,22 @@ Compiled with the .NET Framework's `csc` against Mono.Cecil 0.10.0-beta6: `asset
 
 | File | What |
 | --- | --- |
-| `unity/DowngradeBuild.cs` | Build entry point (`-executeMethod DowngradeBuild.Build`), AssetBundles, `-kitScenes`, code stage, app version (`-vitaAppVersion`); partial |
+| `unity/DowngradeBuild.cs` | Build entry point (`-executeMethod DowngradeBuild.Build`), AssetBundles, `-kitScenes`, code stage, app version (`-vitaAppVersion`), trophies (`-vitaNpCommId`, `-vitaTrophyPack`); partial |
 | `unity/BuildUtil.cs` | Scenes, meshes and messages shared by build steps; partial |
 
 The pipeline stages the kit's editor scripts (those the port has no file of the same name for, or those listed in `kit_editor_scripts`) into `Assets/Editor/Downgrade/Kit/` (with a folder meta and GUIDs seeded from `kit/<name>`).
 The port's own editor scripts, including remainders, stay in `Assets/Editor/Downgrade/`.
 `quickcode`'s input record covers the staged kit files as `kit:unity/<name>`.
 
-### Native helper
+### Native helpers
 
 | File | What |
 | --- | --- |
 | `native/clock/clock.c` | `KitClock*` (ARM, GPU, bus, crossbar clocks), `KitExit` |
 | `native/clock/threads.c` | `KitThread*` (thread and core probe), `KitWatchStart` / `KitWatchFrame` (native stall watchdog) |
 | `native/clock/build.py` | Builds `<Prefix>Clock.suprx` and `<Prefix>Clock.suprx.b.suprx` |
+| `native/trophy/trophy.c` | `KitTrophyInit`, `KitTrophyPollSetup`, `KitTrophyUnlockedMask`, `KitTrophyUnlock`, `KitTrophyTerm` |
+| `native/trophy/build.py` | Builds `<Prefix>Trophy.suprx` and `<Prefix>Trophy.suprx.b.suprx` |
 
 The build script renders the C sources with the port's names into `<out>/src` and compiles them there with the PS Vita SDK's `psp2snc`:
 

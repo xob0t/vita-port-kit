@@ -52,6 +52,7 @@ from vitakit.common import (
     USCSANDBOX_COMMIT,
     VGMSTREAM,
     VGMSTREAM_VERSION,
+    custom_assetripper,
     default_game,
     editor_data,
     env,
@@ -657,6 +658,14 @@ def check_game(game: Path):
 
 
 def check_assetripper():
+    custom = custom_assetripper()
+    if custom is not None:
+        fix = (
+            setup_command()
+            if port.current().section('setup').get('module')
+            else f'place the port AssetRipper at {custom} (set by [paths] assetripper in port.toml)'
+        )
+        return Check('AssetRipper (port)', custom.is_file(), str(custom), fix)
     return Check(f'AssetRipper {ASSETRIPPER_VERSION}', ASSETRIPPER.exists(), str(ASSETRIPPER.parent), setup_command())
 
 

@@ -70,3 +70,36 @@ def test_build_lock_command_prefers_the_ports_lock(make_port):
     own.parent.mkdir(parents=True)
     own.write_text('', encoding='utf-8')
     assert build.lock_command() == [sys.executable, own]
+
+
+def test_find_root_skips_venv_site_packages_and_vitakit(tmp_path, monkeypatch):
+    port_a = tmp_path / 'port_a'
+    port_b = tmp_path / 'port_b'
+    (port_a / '.venv' / 'Lib' / 'site-packages' / 'vitakit' / 'downgrade').mkdir(parents=True)
+    (port_a / 'site-packages').mkdir(parents=True)
+    port_b.mkdir()
+    (port_a / 'port.toml').write_text(TOML, encoding='utf-8')
+    (port_b / 'port.toml').write_text(TOML, encoding='utf-8')
+    monkeypatch.delenv('VITAKIT_PORT_ROOT', raising=False)
+    monkeypatch.chdir(port_b)
+
+    for argv0 in (
+        port_a / '.venv' / 'Lib' / 'site-packages' / 'vitakit' / 'downgrade' / 'vita.py',
+        port_a / '.venv' / 'Scripts' / 'tool.py',
+        port_a / 'site-packages' / 'tool.py',
+        Path(port.__file__).with_name('setup.py'),
+    ):
+        monkeypatch.setattr('sys.argv', [str(argv0)])
+        assert port.find_root() == port_b.resolve()
+
+
+def test_find_root_resolves_relative_env(tmp_path, monkeypatch):
+    port_a = tmp_path / 'port_a'
+    sub = port_a / 'tools' / 'downgrade'
+    sub.mkdir(parents=True)
+    (port_a / 'port.toml').write_text(TOML, encoding='utf-8')
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv('VITAKIT_PORT_ROOT', 'port_a/tools/downgrade')
+    found = port.find_root()
+    assert found.is_absolute()
+    assert found == port_a.resolve()

@@ -109,6 +109,8 @@ def build_lock(holder, wait=None):
     if lock.ours(BUILD_LOCK):
         yield
         return
+    if hasattr(lock, 'join_job_ending_with_this_process'):
+        lock.join_job_ending_with_this_process()
     if lock.take(BUILD_LOCK, holder, wait, process=True) != 0:
         sys.exit(f'{holder}: another job held {BUILD_LOCK} for {wait:.0f} s; try again later.')
     try:

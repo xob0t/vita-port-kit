@@ -9,9 +9,12 @@ screenshots into work/runs/<tag>/ and quits the game.
     drive boot1 "-example-heartbeat 5 -example-shots 10 shot 5" "wait 40" --sync
 
 steps: ';'-separated: `wait <s>`, `press <button>[+<button>...] [ms]` (pressed together, then released), `until <regex>
-<timeout s>` (polls the log). There is no step that leaves a button held.
+<timeout s>` (polls the log), `dark <s>` (the display off for s seconds for suspend/resume tests, then back on), `do
+<command>` (one raw vitacompanion command; any `press` is tracked and released when the session ends).
 
-The flags are one launch's (the player renames args.txt as it reads it, and the session clears them when it ends
+Before launching without `--sync`, the session quits this app if it is still running (falling back to an unconditional
+quit only when `perf` can't tell) so the launch never resumes an earlier run with stale flags. The flags are one
+launch's (the player renames args.txt as it reads it, and the session clears them when it ends
 before a launch reads them); every press is released, also when the session stops part way; the game is quit at the
 end (only when it is the running app: another app is never quit), also after a launch whose reply was lost. Each step
 of the end runs whatever the others did, and the session exits non-zero when one failed, when the launch wasn't
@@ -50,8 +53,8 @@ def root():
 
 
 def flag(name):
-    """-<slug>-<name>: a probe flag."""
-    return f'-{port.current().game.slug}-{name}'
+    """-<flag>-<name>: a probe flag."""
+    return f'-{port.current().flag}-{name}'
 
 
 def shots_folder():
@@ -98,7 +101,7 @@ def shot_names(flags):
     """The -<slug>-shot and -<slug>-shots names in flags, as the player takes them (Probe.ShotName: letters, digits, '-'
     and '_', a '.png' dropped): (single, series), each None when not asked for. A name the player would refuse (a
     path, say) raises ValueError, before anything is launched."""
-    words = flags.split()
+    words = console.split_args(flags)
     found = []
     for name in (flag('shot'), flag('shots')):
         if name in words and words.index(name) + 2 < len(words):
@@ -176,7 +179,7 @@ def cleanup(name, failures, action):
 def fetch_prefixes(flags, out: Path):
     """Prefix-style screenshots: each [vita] shot_flags flag's value (its second word) is a console path prefix; the
     files under it are fetched and deleted."""
-    words = flags.split()
+    words = console.split_args(flags)
     names = port.current().section('vita').get('shot_flags', [flag('shots')])
     for name in names:
         if name in words and words.index(name) + 2 < len(words):
@@ -209,9 +212,11 @@ def main():
         except ValueError as error:
             sys.exit(f'drive: {error}; nothing was launched')
     real = real_saves()
-    if real and '--real-saves' in sys.argv[4:] and real not in flags.split():
+    words = console.split_args(flags)
+    if real and '--real-saves' in sys.argv[4:] and real not in words:
         flags = f'{flags} {real}'
-    if real and real in flags.split():
+        words.append(real)
+    if real and real in words:
         remote = console.console()['remote']
         print(
             f"drive: WARNING this session plays on the player's own saves ({remote}), not the scripted runs' "
@@ -234,6 +239,26 @@ def main():
             lock.release('vita-device', holder)
 
 
+def quit_before_launch():
+    """Quit a running instance of this app before uploading flags and launching, so launch never resumes a previous
+    run with stale flags. Uses vita.quit_game(), which only quits this app; falls back to unconditional quit_all()
+    only when perf can't tell which app runs."""
+    quitted, message = console.quit_game()
+    print(f'drive: {message}', flush=True)
+    if quitted is None:
+        if "perf can't tell which app runs" in message:
+            print(
+                "drive: perf can't tell which app runs; falling back to unconditional quit before launch",
+                flush=True,
+            )
+            try:
+                print(console.quit_all(), flush=True)
+            except OSError as error:
+                sys.exit(f'drive: quit before launch failed ({error}); nothing was launched')
+        else:
+            sys.exit(f'drive: {message}; nothing was launched')
+
+
 def session(tag, flags, steps):
     out = port.current().work / 'runs' / tag
     out.mkdir(parents=True, exist_ok=True)
@@ -244,7 +269,10 @@ def session(tag, flags, steps):
             vita('sync')  # a failed sync would run the build before
         except Failed as error:
             sys.exit(f'drive: {error}; nothing was launched')
-    held = None
+    else:
+        quit_before_launch()
+    held = []
+    screen_off = False
     # Set before the launch is asked for: a launch whose "Launched" reply was lost (a timeout) may still have
     # started the game, which the session's end then quits (only if it is the running app: vita.py quit).
     tried = False
@@ -254,7 +282,7 @@ def session(tag, flags, steps):
     # upload may have landed even when its reply was lost. Before (Nov 2026) an interrupt between the upload and
     # the session's try left them for the next launch.
     try:
-        vita('args', '--', *flags.split())
+        vita('args', '--', *console.split_args(flags))
         # The run before's whole log: a new run's differs. None on this console yet (a first run) is ''.
         before = vita('log', '--missing-ok', quiet=True)
     except BaseException as error:
@@ -278,9 +306,11 @@ def session(tag, flags, steps):
                     vita('do', 'nosleep on; screen on', quiet=True, check=False)  # the next one tries again
             elif word == 'press':
                 hold = rest[1] if len(rest) > 1 else '150'
-                held = rest[0]
                 # A chord (right+cross: Future War 3 needs right held while jumping) presses and releases each.
-                buttons = held.split('+')
+                buttons = rest[0].split('+')
+                for button in buttons:
+                    if button not in held:
+                        held.append(button)
                 vita(
                     'do',
                     '; '.join(
@@ -290,8 +320,42 @@ def session(tag, flags, steps):
                     ),
                     quiet=True,
                 )
-                held = None
+                for button in buttons:
+                    if button in held:
+                        held.remove(button)
                 print(f'{time.time() - started:6.1f} press {rest[0]}', flush=True)
+            elif word == 'dark':
+                # The display off for s seconds, nothing sent meanwhile, then on: the system suspends the game while
+                # the display is off, as for the PS button or standby, and resumes it after (the suspend test).
+                if not rest:
+                    sys.exit(f'unknown step {step!r}')
+                screen_off = True
+                vita('do', 'screen off', quiet=True)
+                print(f'{time.time() - started:6.1f} dark {rest[0]}', flush=True)
+                time.sleep(float(rest[0]))
+                vita('do', 'nosleep on; screen on', quiet=True)
+                screen_off = False
+                print(f'{time.time() - started:6.1f} screen on', flush=True)
+            elif word == 'do':
+                # One vitacompanion command, as the words after "do" (no ';': steps split there). A `press` is tracked
+                # in `held` so cleanup releases it if the script forgets or stops partway.
+                if not rest:
+                    sys.exit(f'unknown step {step!r}')
+                verb = rest[0].lower()
+                if verb == 'press' and len(rest) >= 2 and rest[1] not in held:
+                    held.append(rest[1])
+                reply = vita('do', ' '.join(rest), quiet=True).strip()[-200:]
+                if verb == 'release' and len(rest) >= 2:
+                    if rest[1].lower() == 'all':
+                        held.clear()
+                    elif rest[1] in held:
+                        held.remove(rest[1])
+                elif verb == 'screen' and len(rest) >= 2:
+                    if rest[1].lower() == 'off':
+                        screen_off = True
+                    elif rest[1].lower() == 'on':
+                        screen_off = False
+                print(f'{time.time() - started:6.1f} do {" ".join(rest)} ->', reply, flush=True)
             elif word == 'until':
                 pattern, limit = re.compile(rest[0]), float(rest[1])
                 end = time.time() + limit
@@ -310,8 +374,11 @@ def session(tag, flags, steps):
         failures.append('session')
         print(f'drive: {error}; the session stopped there', flush=True)
     finally:
-        if held is not None:
-            cleanup(f'release {held}', failures, lambda: release(held))
+        if screen_off:
+            cleanup('screen on', failures, lambda: vita('do', 'nosleep on; screen on', quiet=True))
+        if held:
+            buttons = '+'.join(held)
+            cleanup(f'release {buttons}', failures, lambda: release(buttons))
         if tried:
 
             def collect():

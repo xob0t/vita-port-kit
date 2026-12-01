@@ -81,6 +81,7 @@ from vitakit.common import (
     VGMSTREAM_SHA256,
     VGMSTREAM_URL,
     VGMSTREAM_VERSION,
+    custom_assetripper,
     default_game,
     download,
     file_hash,
@@ -141,6 +142,13 @@ class Setup:
         self.say('python', 'packages in sync with uv.lock')
 
     def assetripper(self):
+        custom = custom_assetripper()
+        if custom is not None:
+            if custom.is_file():
+                self.say('assetripper', f'using port AssetRipper ({custom})')
+            else:
+                self.say('assetripper', f'skipped stock AssetRipper {ASSETRIPPER_VERSION} (port uses {custom})')
+            return
         target = ASSETRIPPER.parent
         if ASSETRIPPER.exists():
             self.say('assetripper', f'already installed ({target})')
@@ -880,7 +888,9 @@ def verify_assetripper(folder: Path):
     if not exe.exists():
         return f'no {exe.name}'
     version = doctor.file_version(exe)
-    if version is not None and version[:3] != tuple(int(v) for v in ASSETRIPPER_VERSION.split('.')):
+    if version is None:
+        return f'{exe.name} has no version info'
+    if version[:3] != tuple(int(v) for v in ASSETRIPPER_VERSION.split('.')):
         return f'{exe.name} is version {".".join(map(str, version))}, not {ASSETRIPPER_VERSION}'
     return ''
 
@@ -1072,6 +1082,7 @@ def main(argv=None):
         return
     p = port.current()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--windows', action='store_true', help='the Unity editor for the Windows Mono player')
     parser.add_argument('--il2cpp', action='store_true', help="the editor's Windows IL2CPP module")
     parser.add_argument(
         '--vita',
@@ -1113,7 +1124,7 @@ def main(argv=None):
     parser.add_argument('--then-build', action='store_true', help=argparse.SUPPRESS)  # build.py builds next
     args = parser.parse_args(argv)
     vita_only = doctor.port_targets() == ('vita',)
-    if args.vita_sdk or vita_only:
+    if args.vita_sdk or (vita_only and not (args.windows or args.il2cpp)):
         args.vita = True
     if args.vita and vita_build_mode() == 'editor':
         args.unity = True  # the port's PS Vita player is the editor's
@@ -1121,13 +1132,15 @@ def main(argv=None):
     if args.vita and (problem := root_too_long(['vita'])):
         sys.exit(f'setup: {problem}')
     setup = Setup(args)
-    targets = [t for t, on in (('vita', args.vita), ('il2cpp', args.il2cpp)) if on] or ['windows']
+    targets = [t for t, on in (('vita', args.vita), ('windows', args.windows), ('il2cpp', args.il2cpp)) if on] or [
+        'windows'
+    ]
     if not args.dry_run:  # what an interrupted extraction or delete left, so nothing half there is trusted
         finish_deleting(home.HOME, p.work)
     setup.python()
     # The PS Vita build reads Unity's files from its installers; the editor is installed only for the builds that run
     # it (--unity, and the Windows players).
-    editor = not args.vita or args.unity or args.il2cpp
+    editor = not args.vita or args.unity or args.windows or args.il2cpp
     if editor:
         setup.unity('editor')
     if args.il2cpp:
@@ -1165,7 +1178,9 @@ def main(argv=None):
         print('To do: ' + note)
     if code == 0 and not setup.notes and not args.then_build:
         flags = (
-            '' if vita_only and not unity else ' '.join([*(f'--{t}' for t in targets), *(['--unity'] if unity else [])])
+            ''
+            if vita_only and targets == ['vita'] and not unity
+            else ' '.join([*(f'--{t}' for t in targets), *(['--unity'] if unity else [])])
         )
         print('Next: uv run build.py' + (f' {flags}' if flags else ''))
     sys.exit(code or (1 if args.then_build and setup.notes else 0))  # build.py stops for the to-dos

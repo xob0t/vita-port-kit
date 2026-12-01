@@ -81,6 +81,49 @@ def test_param_sfo():
     assert list(entries) == sorted(entries)
 
 
+def test_sfo_truncates_titles_and_rejects_overlong_identifiers(monkeypatch):
+    """Over-long STITLE/TITLE truncate cleanly at a UTF-8 boundary with a warning; identifiers raise ValueError."""
+    from vitakit import common
+
+    warnings = []
+    monkeypatch.setattr(common, 'log', warnings.append)
+
+    # 50 ASCII bytes + a 2-byte UTF-8 char = 52 bytes (+ NUL = 53 > 52): must drop the multi-byte char cleanly.
+    long_stitle = 'a' * 50 + 'é'
+    long_title = 'あ' * 50  # 150 UTF-8 bytes (> 127 max payload)
+    raw_sfo = package.sfo(
+        [
+            ('STITLE', long_stitle, 52),
+            ('TITLE', long_title, 128),
+            ('TITLE_ID', 'EXMP00001', 12),
+        ]
+    )
+    magic, _version, key_table, data_table, count = struct.unpack_from('<4sIIII', raw_sfo)
+    assert magic == b'\0PSF'
+    parsed = {}
+    for i in range(count):
+        key_at, _fmt, length, size, data_at = struct.unpack_from('<HHIII', raw_sfo, 20 + 16 * i)
+        assert length <= size
+        key = raw_sfo[key_table + key_at : raw_sfo.index(b'\0', key_table + key_at)].decode()
+        value_bytes = raw_sfo[data_table + data_at : data_table + data_at + length]
+        assert value_bytes.endswith(b'\0')
+        parsed[key] = value_bytes[:-1].decode('utf-8')
+    assert parsed['STITLE'] == 'a' * 50
+    assert parsed['TITLE'] == 'あ' * 42  # 42 * 3 = 126 <= 127
+    assert parsed['TITLE_ID'] == 'EXMP00001'
+    assert len(warnings) == 2
+    assert any('STITLE' in w for w in warnings)
+    assert any('TITLE' in w for w in warnings)
+
+    for key, value, size in (
+        ('CONTENT_ID', 'X' * 48, 48),
+        ('TITLE_ID', 'TOOLONGTITLE', 12),
+        ('APP_VER', '01.00.00', 8),
+    ):
+        with pytest.raises(ValueError, match=key):
+            package.sfo([(key, value, size)])
+
+
 def test_player_name_from_the_slug_and_target():
     assert package.player_name() == 'ex-2018.2'
 

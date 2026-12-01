@@ -16,6 +16,9 @@ using UnityEngine;
 //   -vitaTitleId <id>             PS Vita: the app's title ID (pipeline.VITA_TITLE_ID)
 //   -vitaAppVersion <XX.YY>       PS Vita: the app version, param.sfo's APP_VER (vitakit.version: the port's
 //                                 latest release tag); without it the project's stays
+//   -vitaNpCommId <ID_00>         PS Vita: NP communications ID (sets npCommunicationsID, zeroed 160-byte npCommsSig
+//                                 and 128-byte npCommsPassphrase; without it all four np* fields are cleared)
+//   -vitaTrophyPack <path>        PS Vita: path to TROPHY.TRP (PlayerSettings.PSVita.npTrophyPackPath)
 // The build switches (KIT_* variables, common.BUILD_SWITCHES; BuildUtil.Switch) choose what the scripts
 // here do to the scenes the build writes.
 //
@@ -98,6 +101,24 @@ public static partial class DowngradeBuild
             {
                 PlayerSettings.PSVita.appVersion = appVersion;
                 Debug.Log("DOWNGRADE_APP_VERSION " + appVersion);
+            }
+            string npCommId = Argument(args, "-vitaNpCommId");
+            string trophyPack = Argument(args, "-vitaTrophyPack");
+            if (npCommId != null)
+            {
+                PlayerSettings.PSVita.npCommunicationsID = npCommId;
+                PlayerSettings.PSVita.npCommsSig = ZeroHexBytes(160);
+                PlayerSettings.PSVita.npCommsPassphrase = ZeroHexBytes(128);
+                PlayerSettings.PSVita.npTrophyPackPath = trophyPack ?? "";
+                Debug.Log("DOWNGRADE_NP_COMM_ID " + npCommId);
+                if (trophyPack != null) Debug.Log("DOWNGRADE_TROPHY_PACK " + trophyPack);
+            }
+            else
+            {
+                PlayerSettings.PSVita.npCommunicationsID = "";
+                PlayerSettings.PSVita.npCommsSig = "";
+                PlayerSettings.PSVita.npCommsPassphrase = "";
+                PlayerSettings.PSVita.npTrophyPackPath = "";
             }
             // The Vita module calls IL2CPP without null and array bounds checks, so a null
             // reference or bad index the PC game survives as a logged exception crashes the
@@ -299,6 +320,13 @@ public static partial class DowngradeBuild
     {
         return string.Equals(path, name, StringComparison.OrdinalIgnoreCase) ||
                string.Equals(System.IO.Path.GetFileNameWithoutExtension(path), name, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Comma-separated "0x00" bytes in the form Unity's VitaSDKTools.ValidateNPHexArray expects
+    // (160 for npCommsSig, 128 for npCommsPassphrase).
+    internal static string ZeroHexBytes(int count)
+    {
+        return string.Join(", ", Enumerable.Repeat("0x00", count).ToArray());
     }
 
     static string Argument(string[] args, string name)

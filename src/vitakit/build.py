@@ -237,7 +237,7 @@ def main(argv=None):
     if args.locked or os.environ.get(port.current().env_name('LOCK')):
         build(args)
         return
-    flags = [f'--{t}' for t, on in (('vita', args.vita), ('il2cpp', args.il2cpp)) if on]
+    flags = [f'--{t}' for t, on in (('vita', args.vita), ('windows', args.windows), ('il2cpp', args.il2cpp)) if on]
     setup = [sys.executable, setup_script, *flags, '--then-build']
     setup += ['--game', args.game] if args.game else []
     setup += ['--vita-sdk', args.vita_sdk] if args.vita_sdk else []

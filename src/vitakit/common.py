@@ -248,6 +248,27 @@ CECIL = home.tool(f'mono.cecil-{CECIL_VERSION}') / 'Mono.Cecil.dll'
 CECIL_URL = f'https://api.nuget.org/v3-flatcontainer/mono.cecil/{CECIL_VERSION}/mono.cecil.{CECIL_VERSION}.nupkg'
 ASSETRIPPER_VERSION = '2.0.0'
 ASSETRIPPER = home.tool(f'assetripper-{ASSETRIPPER_VERSION}') / 'AssetRipper.GUI.Free.exe'
+
+
+def custom_assetripper():
+    """The port's own AssetRipper executable ([paths] assetripper in port.toml, relative to the port root unless
+    absolute), or None when the port uses the kit's stock ASSETRIPPER."""
+    try:
+        p = current_port()
+    except port.PortNotFound:
+        return None
+    configured = p.section('paths').get('assetripper')
+    if not configured:
+        return None
+    target = Path(configured)
+    return target if target.is_absolute() else p.root / target
+
+
+def assetripper():
+    """The AssetRipper executable for this port: [paths] assetripper when set, else the kit's stock ASSETRIPPER."""
+    return custom_assetripper() or ASSETRIPPER
+
+
 # The .NET 8 SDK USCSandbox and the builder's type model generator run on, from Microsoft's zip.
 DOTNET_VERSION = '8.0.425'
 DOTNET = home.tool(f'dotnet-{DOTNET_VERSION}')

@@ -165,18 +165,20 @@ class Assembly:
         self.references = [str(r.Name) for r in t.AssemblyRef or []]
 
     @cached_property
+    def _enclosing(self):
+        return {n.NestedClass.row_index: n.EnclosingClass.row_index for n in self.tables.NestedClass or []}
+
+    def typedef_name(self, row_index: int):
+        r = self.tables.TypeDef[row_index - 1]
+        if row_index in self._enclosing:
+            return f'{self.typedef_name(self._enclosing[row_index])}/{r.TypeName}'
+        return joined(str(r.TypeNamespace or ''), str(r.TypeName))
+
+    @cached_property
     def types(self):
         t = self.tables
         rows = list(t.TypeDef or [])
-        outer = {n.NestedClass.row_index: n.EnclosingClass.row_index for n in t.NestedClass or []}
-
-        def full(i):
-            r = rows[i - 1]
-            if i in outer:
-                return f'{full(outer[i])}/{r.TypeName}'
-            return joined(str(r.TypeNamespace or ''), str(r.TypeName))
-
-        types = [Type(full(i), self.type_ref(r.Extends)) for i, r in enumerate(rows, 1)]
+        types = [Type(self.typedef_name(i), self.type_ref(r.Extends)) for i, r in enumerate(rows, 1)]
         # A type's methods run from its MethodList index to the next type's; reading the raw index
         # saves dnfile building every method row.
         starts = [r.struct.MethodList_Index for r in rows]
@@ -208,8 +210,7 @@ class Assembly:
             return None
         kind = table_name(index)
         if kind == 'TypeDef':
-            r = index.row
-            return None, joined(str(r.TypeNamespace or ''), str(r.TypeName))
+            return None, self.typedef_name(index.row_index)
         if kind == 'TypeRef':
             return self.typeref_name(index.row)
         sig = bytes(getattr(index.row.Signature, 'value', index.row.Signature) or b'')
@@ -217,10 +218,9 @@ class Assembly:
             return None
         coded, _ = compressed(sig, 2)
         tag, row = coded & 3, coded >> 2
-        if tag == 0:
-            r = self.tables.TypeDef[row - 1]
-            return None, joined(str(r.TypeNamespace or ''), str(r.TypeName))
-        if tag == 1:
+        if tag == 0 and row:
+            return None, self.typedef_name(row)
+        if tag == 1 and row:
             return self.typeref_name(self.tables.TypeRef[row - 1])
         return None
 
@@ -699,11 +699,12 @@ def object_problem(path):
 def drop_broken_objects(cache):
     """Delete the cache's objects that aren't whole (object_problem), so il2cpp compiles them again. Whole objects
     can still fail to link against one another after cache corruption, so the link check stays."""
+    root = Path(cache)
     dropped = []
-    for p in Path(cache).glob('*.obj'):
-        if object_problem(p):
+    for p in root.rglob('*.obj'):
+        if p.is_file() and object_problem(p):
             p.unlink(missing_ok=True)
-            dropped.append(p.name)
+            dropped.append(p.relative_to(root).as_posix())
     return dropped
 
 

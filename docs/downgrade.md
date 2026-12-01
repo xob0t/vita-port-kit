@@ -14,9 +14,9 @@ This page maps the modules, the shared home, the `port.toml` tables and the `Pip
 | `vitakit.downgrade.doctor` | The requirement checks, `preflight` (stage-specific checks with stale-shell SDK adoption) and every download pin (Unity's installers, AssetRipper, .NET, 7-Zip, vgmstream, the PS Vita SDK and its patches). Reports the shared home. |
 | `vitakit.setup` | The installer (`uv run tools/setup.py`), `doctor` and `download` subcommands, and `adopt`, which seeds the shared home from a port's `tools/external`. |
 | `vitakit.build` | The root `build.py`: setup, then the stages under one build lock. |
-| `vitakit.downgrade.lock` | `lock.py`: the `vita-device`, `vita-build` and `pc-build` locks; the device lock is one shared file in the kit home (`VITA_DEVICE_LOCK` overrides it). |
+| `vitakit.downgrade.lock` | `lock.py`: the `vita-device`, `vita-build` and `pc-build` locks; the device lock is one shared file in the kit home (`VITA_DEVICE_LOCK` overrides it), with an arrival-order contender queue (`<lock>.queue/*.wait`) and protected user holds (`user\b` / `USER`). |
 | `vitakit.downgrade.vita` | `vita.py`: sync, seed, install, launch, quit, logs, flags, screenshots and crash dumps on the console. |
-| `vitakit.downgrade.drive` | `drive.py`: one scripted console session under the device lock. |
+| `vitakit.downgrade.drive` | `drive.py`: one scripted console session under the device lock (`wait`, `press`, `until`, `dark`, `do`). |
 | `vitakit.downgrade.run_player` | `run_player.py`: a Windows player on a desktop of its own, muted (`mute_players.ps1`), and `player_copy`. |
 | `vitakit.downgrade.livearea` | `livearea.py`: the LiveArea art from Steam's store images or a port's custom module. |
 | `vitakit.downgrade.progress` | The bars, steps and lines every tool prints. |
@@ -106,6 +106,7 @@ patcher_usse = true                  # false: eboot.bin keeps Unity's 512 KB sha
 [paths]
 longest = { vita = 137 }             # the deepest file a build writes below the repository, per target
 long_paths_off = 188                 # the game's deepest export file, while Windows' long paths are off
+assetripper = "tools/external/assetripper-custom/AssetRipper.GUI.Free.exe"  # optional: port's own AssetRipper (relative to port root, or absolute); doctor checks it, setup skips the stock copy and Pipeline.assetripper() defaults to it
 
 [doctor]
 gog_id = "1234567890"
@@ -184,7 +185,7 @@ Rules run in the list's order, each on one progress line.
 | --- | --- | --- |
 | `managed(game)` | `<exe>_Data/Managed` | Point to prepared or recovered managed assemblies (for example after IL2CPP recovery). |
 | `check_game(game)` | Verifies a Mono build (`Managed/Assembly-CSharp.dll`) | Custom game install check (for example IL2CPP PC releases). |
-| `assetripper()` | `common.ASSETRIPPER` | Use a custom AssetRipper binary (its hash is included in the rip stamp). |
+| `assetripper()` | `common.assetripper()` (`[paths] assetripper`, else `common.ASSETRIPPER`) | Use a custom AssetRipper binary (its hash is included in the rip stamp). |
 | `rip_input(game)` | The game's install folder | Stage modified input files before running AssetRipper. |
 | `compat_extra_sources(version)` | Empty list | Add generated C# files to the compat compile unit. |
 | `rewriter_env(version, platform)` | `{<PREFIX>_API_VERSION: version}` | Pass extra environment variables to `DowngradeAssemblies.exe`. |

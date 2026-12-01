@@ -19,7 +19,7 @@ unity = "2018.2.19f1"
 
 [builder]
 content_id = "IV0000-EXMP00001_00-EXAMPLEGAMEVITA0"
-execution_order = { "UnityEngine.UI.ToggleGroup" = 10 }
+execution_order = { "UnityEngine.UI.ToggleGroup" = 10, "GlobalManager" = -50 }
 """
 
 ROOT = Path(tempfile.mkdtemp(prefix='vitakit-builder-test-'))

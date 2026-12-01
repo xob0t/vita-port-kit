@@ -24,19 +24,21 @@ using UnityEngine;
 // The CLOCK log lines give the clocks at start (the bus's too: an application can't set it) and before and after
 // each change.
 // Sleep and resume (PowerWatch.cs): setting the clocks while the system is still restoring its power state after a
-// wake can hang the console. Unity 2018.2 on the PS Vita has no clock that runs on through a sleep (PowerWatch.cs),
-// so the keeper uses two guards:
+// wake can hang the console. The keeper combines three guards:
 // - It makes no set while PowerWatch.Hold: the app paused or unfocused, or less than -kit-clock-settle seconds
-//   (default 5) past Unity's resume or focus event. Tested again just before each set (Blocked).
+//   (default 5, counted on Stopwatch) past a resume, refocus or RTC wake.
+// - It watches the RTC (PowerWatch.Wall) itself: a 2 s wait more than KeeperGap (1 s) late or stepped back starts a
+//   hold. Each check is stamped with PowerWatch.Epoch and PowerWatch.Wall before anything that can block, and right
+//   before (and after) each set Blocked checks PowerWatch.Hold, Stale (stamp over 1 s old or stepped back by the RTC)
+//   and PowerWatch.Epoch != checkEpoch, catching a suspend mid-check before Unity's focus event arrives and in Vita3K.
 // - A clock found off target is set only once it has stayed at that same off-target reading for Settle seconds in
-//   the keeper's own 2 s checks. A resume is when the system restores its own clocks, so this waits out the restore
-//   even before Unity's focus event arrives. A clock whose reading changes restarts the wait, and each set checks
-//   that the clock still reads what its wait counted. A keeper set that doesn't take counts as a failure; the keeper
-//   stops keeping that clock after MaxFailures consecutive failures (a single transient failure across a suspend
-//   neither stops keeping the clock nor lowers its target).
+//   the keeper's own 2 s checks (which also waits out a restore if the RTC is unavailable). A clock whose reading
+//   changes restarts the wait, and each set checks that the clock still reads what its wait counted. A keeper set
+//   that doesn't take (when not cut by a hold or suspend) counts as a failure; the keeper stops keeping that clock
+//   after MaxFailures consecutive failures.
 // A check that throws is skipped and logged (again only when the exception type changes), and the keeper goes on.
-// Lines: "held" once per hold and "hold over"; "off target ..., setting in <s> s" when a clock is first found off,
-// then "reset" when it sets them; "check failed".
+// Lines: "keeper back after <s> s", "held" once per hold, "hold over", "check cut by a suspend", "off target ...,
+// setting in <s> s" when a clock is first found off, "reset" when it sets them, and "check failed".
 // VITAKIT_CLOCK_NO_HOLD: the keeper without the sleep and resume hold (no PowerWatch): it checks every 2 s whatever
 // happens.
 // Part of KitCompat; see Compat2018.cs.
@@ -136,11 +138,29 @@ namespace KitCompat
             }
         }
 #else
-        // On the keeper's thread, just before a set: PowerWatch holds. The main thread's sets (start, test-cycle
+        // The keeper's 2 s wait this much late (or stepped back) by the wall clock counts as a wake: Stale's limit.
+        const double KeeperGap = 1.0;
+
+        // When the keeper's current check started (PowerWatch.Wall ticks), and PowerWatch.Epoch just before that read.
+        [ThreadStatic] static long checkStarted;
+        [ThreadStatic] static int checkEpoch;
+
+        // The keeper's current check started over a second ago by the wall clock, or the clock now reads before it
+        // (stepped back, a time sync at a wake): the app was suspended part way through it.
+        static bool Stale()
+        {
+            if (Thread.CurrentThread != keeper) return false;
+            long age = PowerWatch.Wall() - checkStarted;
+            return age < 0 || age > TimeSpan.TicksPerSecond;
+        }
+
+        // On the keeper's thread, just before each set and after it before its result is believed: a hold is on, the
+        // check went stale by the RTC, or any hold started since the check began (PowerWatch.Epoch moved: pause/focus
+        // on the main thread, or a watcher's wake), even one already over. The main thread's sets (start, test-cycle
         // changes) aren't held.
         static bool Blocked()
         {
-            return Thread.CurrentThread == keeper && PowerWatch.Hold;
+            return Thread.CurrentThread == keeper && (PowerWatch.Hold || Stale() || PowerWatch.Epoch != checkEpoch);
         }
 
         // The checks a clock must stay off target in before the keeper sets it: Settle seconds of its 2 s waits.
@@ -189,42 +209,67 @@ namespace KitCompat
 
         static void Keep()
         {
+            long last = PowerWatch.Wall();
             bool held = false;
             string failing = null;  // the exception type of the checks failing in a row, null while they work
             while (true)
             {
                 Thread.Sleep(WaitMs);
+                checkEpoch = PowerWatch.Epoch;  // before the clock reading: a hold that starts after it moves the epoch
+                long now = PowerWatch.Wall();
+                double gap = PowerWatch.Seconds(last, now) - (WaitMs / 1000.0);
+                last = now;
+                checkStarted = now;
                 try
                 {
-                    if (PowerWatch.Hold)
+                    if (Math.Abs(gap) >= KeeperGap)  // late, or the wall clock stepped back
                     {
-                        if (!held) Debug.Log("CLOCK held (app paused, unfocused or just resumed)");
+                        PowerWatch.Resumed();
+                        Debug.Log("CLOCK keeper back after " + gap.ToString("F1", CultureInfo.InvariantCulture) + " s at " + PowerWatch.Now() +
+                                  ": no scePower call for " + PowerWatch.Settle.ToString("F0", CultureInfo.InvariantCulture) + " s");
                         held = true;
                         lock (gate) Array.Clear(offChecks, 0, offChecks.Length);
                         continue;
                     }
-                    if (held) Debug.Log("CLOCK hold over, checking");
-                    held = false;
+                    if (PowerWatch.Hold)
+                    {
+                        if (!held) Debug.Log("CLOCK held at " + PowerWatch.Now() + " (app paused, unfocused or just resumed)");
+                        held = true;
+                        lock (gate) Array.Clear(offChecks, 0, offChecks.Length);
+                        continue;
+                    }
+                    string over = null;
                     lock (gate)
                     {
+                        // Logged after the sets: a log write that blocks (-kit-log-sync on a slow card) would make
+                        // the check stale before them.
+                        if (held) over = "CLOCK hold over at " + PowerWatch.Now() + ", the clocks were " + (Describe() ?? "?");
+                        held = false;
                         // Each clock on its own: its settle wait counts the checks in a row that read it at the same off
                         // value, so a fresh reset (a resume) starts it again, and one clock can't hold up another.
                         int settleChecks = SettleChecks();
                         for (int slot = 0; slot < 3; slot++)
                         {
-                            int last = seen[slot], goal;
+                            if (Blocked()) break;
+                            int lastSeen = seen[slot], goal;
                             if (!Kept(slot) || !ReadOff(slot, out goal))
                             {
                                 offChecks[slot] = 0;
                                 continue;
                             }
-                            if (offChecks[slot] > 0 && seen[slot] != last) offChecks[slot] = 0;
-                            if (++offChecks[slot] == 1)
+                            if (offChecks[slot] > 0 && seen[slot] != lastSeen) offChecks[slot] = 0;
+                            if (++offChecks[slot] == 1 && settleChecks > 0)
                                 Debug.Log("CLOCK off target: " + SlotName(slot) + " " + seen[slot] + " MHz (target " + goal + "); setting in " +
                                           PowerWatch.Settle.ToString("F0", CultureInfo.InvariantCulture) + " s unless the app is suspended (a resume resets it)");
                             if (offChecks[slot] <= settleChecks) continue;
+                            if (Blocked()) break;
                             offChecks[slot] = 0;
                             bool took = slot == ArmSlot ? Apply(null) : ApplyFixed(slot, null);  // they reset failures
+                            if (Blocked())
+                            {
+                                Array.Clear(offChecks, 0, offChecks.Length);
+                                break;
+                            }
                             if (!took && ++failures[slot] >= MaxFailures)
                             {
                                 StopKeeping(slot);
@@ -232,16 +277,30 @@ namespace KitCompat
                             }
                         }
                     }
+                    if (over != null) Debug.Log(over);
+                    if (Stale())
+                    {
+                        PowerWatch.Resumed();
+                        Debug.Log("CLOCK check cut by a suspend at " + PowerWatch.Now() + ": no scePower call for " +
+                                  PowerWatch.Settle.ToString("F0", CultureInfo.InvariantCulture) + " s");
+                        lock (gate) Array.Clear(offChecks, 0, offChecks.Length);
+                        held = true;
+                    }
                     failing = null;
                 }
                 catch (Exception exception)
                 {
-                    // Skipped; the next pass tries again.
+                    // Skipped; the next pass tries again. A check that failed across a wake starts a hold.
+                    if (Stale())
+                    {
+                        PowerWatch.Resumed();
+                        held = true;
+                    }
                     lock (gate) Array.Clear(offChecks, 0, offChecks.Length);
                     string type = exception.GetType().Name;
                     if (type != failing)
                     {
-                        try { Debug.Log("CLOCK check failed (" + type + ": " + exception.Message + "); trying again every 2 s"); }
+                        try { Debug.Log("CLOCK check failed at " + PowerWatch.Now() + " (" + type + ": " + exception.Message + "); trying again every 2 s"); }
                         catch (Exception) { }
                     }
                     failing = type;
@@ -285,7 +344,12 @@ namespace KitCompat
                     + (result != 0 ? ", error 0x" + result.ToString("X8") : "") + ")");
                 bool took = result == 0 && after == goal;
 #if !VITAKIT_CLOCK_NO_HOLD
-                if (keeping && took) failures[which] = 0;
+                if (keeping)
+                {
+                    // A suspend or a hold during the set: its result says nothing; kept, tried again later.
+                    if (Blocked()) return true;
+                    if (took) failures[which] = 0;
+                }
 #endif
                 return took;
             }
@@ -399,9 +463,11 @@ namespace KitCompat
                     + (result != 0 ? ", error 0x" + result.ToString("X8") : "") + ")");
 #if !VITAKIT_CLOCK_NO_HOLD
                 // The keeper sets a target that start (or a change) already settled: a read-back that misses it (a
-                // suspend between the set and the read) counts as a failure (Keep), and the target stays.
+                // suspend between the set and the read) counts as a failure (Keep), unless a hold or suspend began
+                // during the set; the target stays.
                 if (keeping)
                 {
+                    if (Blocked()) return true;
                     bool took = result == 0 && after == target;
                     if (took) failures[ArmSlot] = 0;
                     return took;

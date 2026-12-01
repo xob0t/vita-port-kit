@@ -39,6 +39,16 @@ def test_rip_target(make_port):
     assert p.rip_target('2018.2.19f1') == '2019.4.13f1'
 
 
+def test_pipeline_assetripper_defaults_to_port_toml(make_port, tmp_path):
+    make_port()
+    assert Pipeline().assetripper() == common.ASSETRIPPER
+    root = make_port('[paths]\nassetripper = "tools/external/ar-custom/AssetRipper.GUI.Free.exe"\n')
+    assert Pipeline().assetripper() == root / 'tools' / 'external' / 'ar-custom' / 'AssetRipper.GUI.Free.exe'
+    absolute = tmp_path / 'AssetRipper.GUI.Free.exe'
+    make_port(f'[paths]\nassetripper = "{absolute.as_posix()}"\n')
+    assert Pipeline().assetripper() == absolute
+
+
 def test_check_parts(make_port):
     root = make_port()
     compat = root / 'tools' / 'downgrade' / 'compat'
@@ -113,6 +123,29 @@ def test_sync_tree(make_port, tmp_path):
     assert not (destination / 'sub' / 'gone.txt').exists()
     assert not (destination / 'stale.txt').exists()
     assert (destination / 'editor.meta').exists()
+
+
+def test_sync_tree_excluded_directory_excludes_subtree_on_every_run(make_port, tmp_path):
+    """Excluding a directory excludes its entire subtree on the first run and every rerun, while still allowing
+    explicit overlay files inside it to survive reruns."""
+    make_port(root=tmp_path / 'port')
+    source, destination = tmp_path / 'port' / 'export', tmp_path / 'port' / 'project'
+    (source / 'drop' / 'deep').mkdir(parents=True)
+    (source / 'drop' / 'a.txt').write_text('a', encoding='utf-8')
+    (source / 'drop' / 'deep' / 'b.txt').write_text('b', encoding='utf-8')
+    (source / 'keep.txt').write_text('keep', encoding='utf-8')
+    (source / 'replaced_dir').mkdir()
+    (source / 'replaced_dir' / 'old.txt').write_text('old', encoding='utf-8')
+
+    overlay = {Path('replaced_dir/new.txt'): b'new'}
+    excluded = {Path('drop'), Path('replaced_dir')}
+
+    for _ in range(2):
+        pipeline.sync_tree(source, destination, overlay, excluded)
+        assert (destination / 'keep.txt').read_text(encoding='utf-8') == 'keep'
+        assert not (destination / 'drop').exists()
+        assert not (destination / 'replaced_dir' / 'old.txt').exists()
+        assert (destination / 'replaced_dir' / 'new.txt').read_bytes() == b'new'
 
 
 @pytest.mark.skipif(sys.platform != 'win32', reason='Windows junctions')
@@ -389,6 +422,53 @@ def test_stage_lock_takes_and_releases(make_port, monkeypatch):
     assert 'EXAMPLE_LOCKS' not in os.environ
 
 
+def test_stage_lock_joins_job_before_taking_lock(make_port, monkeypatch):
+    root = make_port()
+    (root / 'work').mkdir()
+    from vitakit.downgrade import lock
+
+    order = []
+    real_take = lock.take
+    monkeypatch.setattr(lock, 'join_job_ending_with_this_process', lambda: order.append('join'))
+
+    def fake_take(*args, **kwargs):
+        order.append(('take', kwargs.get('process')))
+        return real_take(*args, **kwargs)
+
+    monkeypatch.setattr(lock, 'take', fake_take)
+    with Pipeline().stage_lock('build', 'vita'):
+        pass
+    assert order == ['join', ('take', True)]
+
+
+def test_stage_lock_no_take_ignores_vita_reader_for_pc_build(make_port, monkeypatch):
+    """With take_lock = False, a vita-build reader (vita.py sync) blocks vita-build but not pc-build."""
+    root = make_port()
+    (root / 'work').mkdir()
+    from vitakit.downgrade import lock
+
+    lock_file = root / 'work' / 'vita-build.lock'
+    lock_file.write_text('vita.py 999999: reading build 12:00\npid 999999 12345\nreader\n', encoding='utf-8')
+    real_start = lock.process_start
+    monkeypatch.setattr(lock, 'process_start', lambda pid: 12345 if pid == 999999 else real_start(pid))
+
+    class NoTake(Pipeline):
+        take_lock = False
+
+    # PC build must not be blocked by a vita-build reader.
+    with NoTake().stage_lock('build', 'windows'):
+        pass
+
+    # Vita build is still blocked by a vita-build reader.
+    with pytest.raises(SystemExit, match='Held by another run'), NoTake().stage_lock('build', 'vita'):
+        pass
+
+    # Without the reader line, a vita-build writer blocks pc-build too.
+    lock_file.write_text('build.py: vita 12:00\npid 999999 12345\n', encoding='utf-8')
+    with pytest.raises(SystemExit, match='Held by another run'), NoTake().stage_lock('build', 'windows'):
+        pass
+
+
 def test_quickcode_output(make_port):
     root = make_port()
     assert Pipeline().quickcode_output('2018.2.19f1') == root / 'builds' / 'example-2018.2.19f1-vita-unity'
@@ -628,7 +708,7 @@ def test_assetripper_hook_in_rip_stamp(make_port, tmp_path):
     assert CustomRipper().rip_stamp(game, '2018.2.19f1') != Pipeline().rip_stamp(game, '2018.2.19f1')
 
 
-def test_pipeline_out_option(make_port, tmp_path, monkeypatch):
+def test_pipeline_out_option(make_port, tmp_path, monkeypatch, capsys):
     make_port()
     seen = []
 
@@ -639,6 +719,9 @@ def test_pipeline_out_option(make_port, tmp_path, monkeypatch):
         def build_editor_free(self, version, out=None):
             seen.append(('build', version, out))
 
+        def build(self, *args, **kwargs):
+            seen.append(('editor-build', args))
+
     monkeypatch.setattr(pipeline, 'package_vita', lambda out: seen.append(('package', out)))
     out = tmp_path / 'custom-out'
     Custom().main(['build', '--out', str(out)])
@@ -646,5 +729,16 @@ def test_pipeline_out_option(make_port, tmp_path, monkeypatch):
     assert seen == [('build', '2018.2.19f1', out), ('package', out)]
     with pytest.raises(SystemExit):
         Custom().main(['build', '--unity', '--out', str(out)])
+    assert '--out' in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        Custom().main(['build', '--version', '2018.2.21f1', '--out', str(out)])
+    assert '--out' in capsys.readouterr().err
     with pytest.raises(SystemExit):
         Custom().main(['code', '--out', str(out)])
+    assert '--out' in capsys.readouterr().err
+
+    make_port('[setup]\nvita = "editor"\n')
+    with pytest.raises(SystemExit):
+        Custom().main(['build', '--out', str(out)])
+    assert '--out' in capsys.readouterr().err
+    assert all(kind != 'editor-build' for kind, *_ in seen)

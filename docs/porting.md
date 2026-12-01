@@ -126,6 +126,7 @@ vita = "builder"                  # use "editor" if building the Vita player thr
 ```
 
 See `docs/downgrade.md` and `docs/builder.md` for every optional key in `[downgrade]`, `[builder]`, `[vita]`, `[setup]`, `[paths]`, `[doctor]` and `[livearea]`.
+To add PS Vita trophies, add a `[trophies]` table (`np_comm_id`, `policy`, `version`, `title`, `detail`, `icon`, optional `[trophies.platinum]`, and `[[trophies.items]]` entries with `id`, `key`, `grade`, `hidden`, `name`, `detail` and `icon`); see `docs/trophies.md`.
 
 ## 5. Add the entry-point shims
 
@@ -243,7 +244,7 @@ hooks.register('finish', finish)
 hooks.register('package', kit_pipeline.package_vita)
 ```
 
-Import your port's `PIPELINE` inside `finish` if you also want `PIPELINE.native_plugins(out)` to build and copy `<Prefix>Clock.suprx`.
+Import your port's `PIPELINE` inside `finish` if you also want `PIPELINE.native_plugins(out)` to build and copy `<Prefix>Clock.suprx` (and `<Prefix>Trophy.suprx` when `[trophies]` is set).
 
 ## 7. Build and iterate
 
@@ -264,6 +265,9 @@ Install the VPK once, then push incremental builds and run scripted checks:
 uv run -m vitakit.downgrade.vita sync
 uv run -m vitakit.downgrade.drive smoke "-example-heartbeat 5 -example-shot 10 title" "wait 15"
 ```
+
+`drive` accepts `;`-separated steps: `wait <s>`, `press <button>[+<button>...] [ms]`, `until <regex> <timeout s>`, `dark <s>` (display off for `s` seconds for suspend/resume tests, then back on) and `do <command>` (one raw vitacompanion command, with any `press` released automatically when the session ends).
+Without `--sync`, `drive` quits this app first if it is still running (falling back to an unconditional quit only when `perf` cannot tell) so the launch never resumes an earlier run with stale flags.
 
 `vitakit.downgrade.lock` serialises console access across all ports through one shared device lock in the kit home (`%LOCALAPPDATA%\vita-port-kit\vita-device.lock`, or `VITA_DEVICE_LOCK`).
 `vitakit.downgrade.vita` pulls logs, screenshots and crash dumps (`vita-parse-core`) into `artifacts/vita/`.

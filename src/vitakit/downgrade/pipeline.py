@@ -57,10 +57,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
 
-from vitakit import assets, common, port
+from vitakit import assets, common, port, trophies
 from vitakit import version as app_versions
 from vitakit.common import (
-    ASSETRIPPER,
     CECIL,
     CSC,
     build_folder,
@@ -412,7 +411,7 @@ def sync_tree(source: Path, destination: Path, overlay: dict, excluded: set, kno
     for relative, stat in files.items():
         if step:
             step.advance()
-        if relative in excluded or relative in overlay:
+        if relative in overlay or (excluded and (relative in excluded or any(p in excluded for p in relative.parents))):
             continue
         wanted.add(relative)
         if stat is None:
@@ -1038,10 +1037,8 @@ class Pipeline:
     @property
     def scenes_option(self):
         """The editor script's option naming a test build's scenes (unity/DowngradeBuild.cs's -kitScenes): [downgrade]
-        scenes_option, else -<flag>Scenes ([assets] flag, else its prefix in lower case), else -<slug>Scenes."""
-        table = self.port.section('assets')
-        flag = table.get('flag') or table.get('prefix', '').lower() or self.port.game.slug
-        return self.setting('scenes_option', f'-{flag}Scenes')
+        scenes_option, else -<flag>Scenes ([assets] flag, else its prefix in lower case, else [game] slug)."""
+        return self.setting('scenes_option', f'-{self.port.flag}Scenes')
 
     @property
     def rip_stamp_name(self):
@@ -1105,8 +1102,9 @@ class Pipeline:
         """Run in quickcode on the stripped assemblies before IL2CPP converts them."""
 
     def assetripper(self) -> Path:
-        """The AssetRipper executable rip() and rip_stamp() use (default: the shared home's)."""
-        return ASSETRIPPER
+        """The AssetRipper executable rip() and rip_stamp() use ([paths] assetripper in port.toml, else the shared
+        home's)."""
+        return common.assetripper()
 
     def build_editor_free(self, version, out=None):
         """The PS Vita player without the editor: the port's tools/builder/make.py when it has one (its own builder,
@@ -1702,6 +1700,10 @@ class Pipeline:
         if platform == 'vita' or backend == 'il2cpp':
             self.check_paths(version, platform)
         app = ['-vitaAppVersion', self.app_version()] if platform == 'vita' else []
+        trophy_args = []
+        if platform == 'vita' and trophies.configured(self.port):
+            trophy_set, trp_path, _ = trophies.build_port(self.port)
+            trophy_args = ['-vitaNpCommId', trophy_set.np_comm_id, '-vitaTrophyPack', str(trp_path)]
         if editor_has_open(project):
             sys.exit(f'A Unity editor has {project} open; close it first')
         # A Temp folder left by an editor that crashed or by quickcode: the build script's watcher would take its
@@ -1746,6 +1748,7 @@ class Pipeline:
                     *(['-codeStage', str(self.code_stage)] if platform == 'vita' and not scenes else []),
                     *(['-vitaTitleId', title_id()] if platform == 'vita' else []),
                     *app,
+                    *trophy_args,
                     *([self.scenes_option, ';'.join(scenes)] if scenes else []),
                     '-logFile',
                     str(log_path),
@@ -1770,6 +1773,7 @@ class Pipeline:
         self.after_build(output, platform)
         if platform == 'vita':
             self.native_plugins(output)
+            trophies.install(output, self.port)
             self.boot_config(output)
         if scenes:
             folder = output if platform == 'vita' else output.parent
@@ -1861,26 +1865,35 @@ class Pipeline:
             )
 
     def native_plugins(self, output: Path):
-        """The PS Vita native plugins (native_plugins_built), built into work/native/<name> by the port's
-        native/<name>/build.py, or the kit's clock (vitakit.assets native/clock/build.py, with the port's names from
-        port.toml), and copied into Media/Plugins after the editor's (or quickcode's) work, so quickcode can add or
-        update them too."""
-        if not self.native_plugins_built:
+        """The PS Vita native plugins (native_plugins_built, plus the kit's trophy plugin when port.toml defines
+        [trophies]), built into work/native/<name> by the port's native/<name>/build.py, or the kit's clock/trophy
+        build scripts (vitakit.assets native/<name>/build.py, with the port's names from port.toml), and copied into
+        Media/Plugins after the editor's (or quickcode's) work, so quickcode can add or update them too."""
+        plugins = dict(self.native_plugins_built)
+        if trophies.configured(self.port) and 'trophy' not in plugins:
+            plugins['trophy'] = []
+        if not plugins:
             return
         folder = output / 'Media' / 'Plugins'
         folder.mkdir(parents=True, exist_ok=True)
         copied = []
-        for name, files in self.native_plugins_built.items():
+        for name, files in plugins.items():
             own = self.here / 'native' / name / 'build.py'
             built = self.work / 'native' / name
             log_path = self.artifacts / 'tools' / f'native-{name}.log'
-            if own.exists() or name != 'clock':
+            if own.exists() or name not in ('clock', 'trophy'):
                 progress.run(f'Native plugin {name}', [sys.executable, own], log_path)
-            else:
+            elif name == 'clock':
                 clock = assets.module('native/clock/build.py')
                 files = files or clock.outputs(self.names)
                 command = [sys.executable, clock.__file__, '--out', built, '--sources', *self.native_clock_sources]
                 env = {**os.environ, 'VITAKIT_PORT_ROOT': str(self.port.root)}  # its names: the port's port.toml
+                progress.run(f'Native plugin {name}', command, log_path, env=env)
+            else:
+                trophy = assets.module('native/trophy/build.py')
+                files = files or trophy.outputs(self.names)
+                command = [sys.executable, trophy.__file__, '--out', built]
+                env = {**os.environ, 'VITAKIT_PORT_ROOT': str(self.port.root)}
                 progress.run(f'Native plugin {name}', command, log_path, env=env)
             for file in files:
                 fresh_copy(built / file, folder / file)
@@ -2054,6 +2067,7 @@ class Pipeline:
             }
         )
         self.native_plugins(output)
+        trophies.install(output, self.port)
         self.boot_config(output)
         log(f'Updated the code of {output} in {time.time() - started:.0f}s; vita.py sync uploads it')
 
@@ -2076,7 +2090,11 @@ class Pipeline:
                 sys.exit(f'{stage} writes the PS Vita build: run it under vita-build: {command}')
             yield
             return
-        held = [name for name in lock.BUILD_LOCKS if lock.holder_of(name) and not lock.stale(name)]
+        held = [
+            name
+            for name in lock.BUILD_LOCKS
+            if lock.holder_of(name) and not lock.stale(name) and (name == needed or lock.building(name))
+        ]
         if not self.take_lock:
             holders = ', '.join(f'{name} ({lock.holder_of(name)})' for name in held)
             if any(lock.process_of(name) for name in held):
@@ -2088,6 +2106,7 @@ class Pipeline:
             yield
             return
         holder = f'pipeline.py {os.getpid()}: {stage}'
+        lock.join_job_ending_with_this_process()
         if lock.take(needed, holder, wait, process=True) != 0:
             sys.exit(
                 f'Held by another job (above). Wait for it with: {command}; a lock you took yourself with lock.py '
@@ -2158,7 +2177,13 @@ class Pipeline:
             )
             if given and args.stage not in stages
         ]
-        if args.out and (args.unity or args.platform != 'vita'):
+        editor_build = args.stage == 'build' and (
+            args.unity
+            or common.vita_build_mode() != 'builder'
+            or args.platform != 'vita'
+            or args.version != self.port.target_unity
+        )
+        if args.out and (args.unity or args.platform != 'vita' or editor_build):
             ignored.append("--out (the builder's PS Vita build only)")
         if args.backend == 'il2cpp' and args.platform == 'vita':
             ignored.append('--backend il2cpp (the PS Vita build is IL2CPP only)')

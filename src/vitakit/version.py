@@ -87,10 +87,13 @@ def app_version(root, override=None):
             raise ValueError(f'port.toml [builder] app_version {override!r}: APP_VER is XX.YY, e.g. "01.23"')
         return AppVersion(str(override), None, 'port.toml [builder] app_version')
     root = Path(root)
-    if not (root / '.git').exists() and (root / VERSION_FILE).is_file():
+    git_entry = root / '.git'
+    if git_entry.is_dir() or git_entry.is_file():
+        tag, why = release_tag(root)
+    elif (root / VERSION_FILE).is_file():
         tag, why = version_file_tag(root)
     else:
-        tag, why = release_tag(root)
+        tag, why = None, f'no .git or {VERSION_FILE} in {root}'
     version, bad = from_tag(tag) if tag else (DEFAULT, why)
     return AppVersion(version, tag, bad)
 

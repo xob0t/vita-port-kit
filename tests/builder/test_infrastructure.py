@@ -59,6 +59,7 @@ def test_build_incomplete_marker_is_beside_the_folder(tmp_path):
 
 def test_execution_order_from_port_toml():
     assert managers.EXECUTION_ORDER[('UnityEngine.UI', 'ToggleGroup')] == 10
+    assert managers.EXECUTION_ORDER[('', 'GlobalManager')] == -50
     assert managers.EXECUTION_ORDER[('UnityEngine.EventSystems', 'EventSystem')] == -1000
 
 
@@ -88,9 +89,61 @@ def test_hooks_file_registers(tmp_path):
         hooks.load()
 
 
+def test_hooks_load_rolls_back_on_failure(tmp_path):
+    """If hooks.load() fails (missing file or error while executing), _loaded and partial hooks roll back."""
+    missing = tmp_path / 'missing_hooks.py'
+    broken = tmp_path / 'broken_hooks.py'
+    broken.write_text(
+        "from vitakit.builder import hooks\nhooks.register('finish', lambda out: None)\nraise RuntimeError('boom')\n",
+        encoding='utf-8',
+    )
+    good = tmp_path / 'good_hooks.py'
+    good.write_text(
+        "from vitakit.builder import hooks\nhooks.register('finish', lambda out: 'ok')\n",
+        encoding='utf-8',
+    )
+    try:
+        hooks.reset()
+        with pytest.raises(FileNotFoundError):
+            hooks.load(missing)
+        assert not hooks._loaded
+
+        with pytest.raises(RuntimeError, match='boom'):
+            hooks.load(broken)
+        assert not hooks._loaded
+        assert hooks._hooks == {}
+
+        hooks.load(good)
+        assert hooks.get('finish')('out') == 'ok'
+    finally:
+        hooks.reset()
+        hooks.load()
+
+
 def test_build_lock_is_nothing_without_the_option():
     with paths.build_lock('test'):
         pass
+
+
+def test_build_lock_joins_job_before_taking_lock(monkeypatch):
+    order = []
+    fake_lock = types.SimpleNamespace(
+        ours=lambda _name: False,
+        join_job_ending_with_this_process=lambda: order.append('join'),
+        take=lambda _name, _holder, _wait, process=False: (order.append(('take', process)), 0)[1],
+        release=lambda _name, _holder: order.append('release'),
+    )
+    monkeypatch.setitem(paths.OPTIONS, 'build_lock', True)
+    try:
+        hooks.reset()
+        hooks._loaded = True
+        hooks.register('lock', fake_lock)
+        with paths.build_lock('builder: test', wait=0):
+            pass
+    finally:
+        hooks.reset()
+        hooks.load()
+    assert order == ['join', ('take', True), 'release']
 
 
 def test_il2cpp_compiler_flags_take_the_patches_defines():
@@ -133,6 +186,18 @@ def test_object_problem(tmp_path):
     assert good.exists() and not short.exists()
 
 
+def test_drop_broken_objects_recurses_subfolders(tmp_path):
+    sub = tmp_path / 'sub' / 'deep'
+    sub.mkdir(parents=True)
+    good = sub / 'good.obj'
+    broken = sub / 'broken.obj'
+    good.write_bytes(elf([(1, 0, 52)]))
+    broken.write_bytes(b'truncated')
+    dropped = il2cpp.drop_broken_objects(tmp_path)
+    assert dropped == ['sub/deep/broken.obj']
+    assert good.exists() and not broken.exists()
+
+
 def test_il2cpp_log_times_and_cache_poison(tmp_path):
     log = tmp_path / 'il2cpp.log'
     log.write_text('Total compilation time: 81234 milliseconds\nTotal link time: 9000 milliseconds\n')
@@ -146,6 +211,57 @@ def test_methods_xml_without_unity_events(tmp_path):
     (tmp_path / 'Assets').mkdir()
     (tmp_path / 'Assets' / 'a.prefab').write_text('--- !u!1 &1\nGameObject:\n  m_Name: x\n')
     assert il2cpp.methods_xml(tmp_path, None) == '<linker>\r\n</linker>\r\n'
+
+
+def test_assembly_type_ref_preserves_nested_typedef_enclosing_names():
+    """Same-assembly subclasses of nested MonoBehaviours (plain or generic) keep enclosing class names so
+    Universe.is_script finds them."""
+
+    def ref(table_name, row_index, row=None):
+        table = type(table_name, (), {})()
+        return types.SimpleNamespace(table=table, row_index=row_index, row=row)
+
+    def typedef(ns, name, extends=None):
+        return types.SimpleNamespace(
+            TypeNamespace=ns,
+            TypeName=name,
+            Extends=extends,
+            struct=types.SimpleNamespace(MethodList_Index=1),
+        )
+
+    mono_ref = types.SimpleNamespace(
+        TypeNamespace='UnityEngine',
+        TypeName='MonoBehaviour',
+        ResolutionScope=ref('AssemblyRef', 1, types.SimpleNamespace(Name='UnityEngine.CoreModule')),
+    )
+    outer = typedef('Game', 'Outer')
+    inner = typedef('', 'Inner', ref('TypeRef', 1, mono_ref))
+    inner_generic = typedef('', 'Inner`1', ref('TypeRef', 1, mono_ref))
+    # TypeSpec GENERICINST (0x15), ELEMENT_TYPE_CLASS (0x12), TypeDefOrRef coded index for TypeDef row 3: (3 << 2) | 0
+    spec_sig = bytes([il2cpp.GENERICINST, 0x12, (3 << 2) | 0, 1, 0x08])
+    spec_row = types.SimpleNamespace(Signature=types.SimpleNamespace(value=spec_sig))
+    sub_plain = typedef('Game', 'SubPlain', ref('TypeDef', 2, inner))
+    sub_generic = typedef('Game', 'SubGeneric', ref('TypeSpec', 1, spec_row))
+
+    asm = object.__new__(il2cpp.Assembly)
+    asm.name = 'Game'
+    asm.references = ['UnityEngine.CoreModule']
+    asm.tables = types.SimpleNamespace(
+        TypeDef=[outer, inner, inner_generic, sub_plain, sub_generic],
+        TypeRef=[mono_ref],
+        NestedClass=[
+            types.SimpleNamespace(NestedClass=ref('TypeDef', 2), EnclosingClass=ref('TypeDef', 1)),
+            types.SimpleNamespace(NestedClass=ref('TypeDef', 3), EnclosingClass=ref('TypeDef', 1)),
+        ],
+        CustomAttribute=[],
+    )
+
+    by_name = {ty.name: ty for ty in asm.types}
+    assert by_name['Game.SubPlain'].base == (None, 'Game.Outer/Inner')
+    assert by_name['Game.SubGeneric'].base == (None, 'Game.Outer/Inner`1')
+    universe = il2cpp.Universe([asm])
+    assert universe.is_script(asm, by_name['Game.SubPlain'])
+    assert universe.is_script(asm, by_name['Game.SubGeneric'])
 
 
 def test_code_outputs_are_not_data_files():

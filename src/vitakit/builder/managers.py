@@ -62,12 +62,19 @@ SETTINGS = {
 # but their MonoScripts are still written.
 PLAYER_EXTENSIONS = ['UnityEngine.UI.dll', 'UnityEngine.Timeline.dll', 'UnityEngine.Networking.dll']
 ENGINE, EXTENSION, USER = 2, 8, 16
+
+
 # The editor gives the EventSystem this order itself (no attribute in the DLL). A port adds the orders its game gives
 # types with no attribute or plugin meta in port.toml's [builder] execution_order ({"Namespace.Type": order}), for
 # example UnityEngine.UI types whose extension DLL has no plugin meta.
+def _execution_order_key(name: str):
+    ns, _, cls = name.rpartition('.')
+    return ns, cls
+
+
 EXECUTION_ORDER = {
     ('UnityEngine.EventSystems', 'EventSystem'): -1000,
-    **{tuple(k.rsplit('.', 1)): int(v) for k, v in OPTIONS['execution_order'].items()},
+    **{_execution_order_key(k): int(v) for k, v in OPTIONS['execution_order'].items()},
 }
 # Built-in shaders the build adds to GraphicsSettings' Always Included Shaders after the project's
 # own list, as many as unity_builtin_extra has.

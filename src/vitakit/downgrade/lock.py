@@ -9,8 +9,8 @@ don't collide.
 
 <name> is vita-device, vita-build or pc-build. --wait is how long take, run and wait wait for the lock;
 the default, 0, fails at once and says who holds it and since when. All three exit 75 when the lock
-stayed held. Taking creates work/<name>.lock with O_EXCL, so the check and the write are one step and
-two jobs can never both get it. Release checks that the file still names you before removing it.
+stayed held. Taking publishes a complete lock file without replacing an existing one. Conflicting takers
+queue in arrival order (<lock>.queue/*.wait). Release checks that the file still names you before removing it.
 
 Only one pipeline.py runs at a time, whatever the platform: a build lock (vita-build, pc-build)
 counts as taken only while the other one is free; if the other appears right after, ours is
@@ -41,17 +41,22 @@ a build of it:
 
 The time spent waiting counts against whatever limits the caller's own run time.
 
-A person at the console holds vita-device under the name "user" ("user: <purpose>", any case);
-jobs use their own names and wait for a person as for any holder.
+A person at the console holds vita-device under a holder matching "user\\b" (any case) or containing "USER";
+jobs use their own names, wait for a person as for any holder, and never clear a user hold as stale even if its
+process has ended.
 """
 
 import argparse
 import ctypes
+import math
+import msvcrt
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from vitakit import home, port
@@ -83,12 +88,16 @@ def __getattr__(name):
     raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
 
 
+def work_dir():
+    return globals()['WORK'] if 'WORK' in globals() else port.current().work
+
+
 def path(name):
     if name not in LOCKS:
         sys.exit(f'unknown lock {name!r}; one of {", ".join(LOCKS)}')
     if name == 'vita-device':
         return SHARED_DEVICE_LOCK
-    return port.current().work / f'{name}.lock'
+    return work_dir() / f'{name}.lock'
 
 
 def text_of(name):
@@ -156,17 +165,31 @@ def process_start(pid):
 def stale_text(text):
     """Whether a lock's text names a run whose lock.py process has ended (killed before it could release the
     lock): no process has its pid, or the process with it started at another time (the pid was reused). Its
-    command ended with it (run's job). A process Windows won't describe (UNKNOWN) keeps the lock: an inconclusive
-    answer is never a reason to remove it."""
+    command ended with it (run's job). A process Windows won't describe (UNKNOWN or OSError) keeps the lock: an
+    inconclusive answer is never a reason to remove it."""
     holder = pid_line(text)
     if holder is None:
         return False
-    start = process_start(holder[0])
-    return start == GONE or (start != UNKNOWN and start != holder[1])
+    try:
+        start = process_start(holder[0])
+    except OSError:
+        return False
+    return start in (GONE, None) or (start != UNKNOWN and start != holder[1])
+
+
+def user_holder(text):
+    """Whether a lock's text names a person at the console ("user\\b" at the start, any case, or "USER" anywhere)."""
+    holder = first_line(text) or ''
+    return re.match(r'user\b', holder, re.I) is not None or 'USER' in holder
+
+
+def may_clear(name, text):
+    """Whether a lock may be removed as stale: a protected user hold on vita-device is never auto-cleared."""
+    return (name != 'vita-device' or not user_holder(text)) and stale_text(text)
 
 
 def stale(name):
-    return stale_text(text_of(name))
+    return may_clear(name, text_of(name))
 
 
 GENERIC_READ, DELETE = 0x80000000, 0x00010000
@@ -178,10 +201,10 @@ INVALID_HANDLE = ctypes.c_void_p(-1).value
 
 
 def clear_stale(name):
-    """Remove the lock if it is stale. Only the file that was judged stale goes (delete_judged). Before
-    (21 Oct) it was read, then unlinked by name: two waiters could both find the same stale lock, the
-    first remove it and take the lock, and the second then remove that new lock and take it too."""
-    text, outcome = delete_judged(name, stale_text)
+    """Remove the lock if it is stale (and not a protected user hold on vita-device). Only the file that was judged
+    stale goes (delete_judged). Before (21 Oct) it was read, then unlinked by name: two waiters could both find the
+    same stale lock, the first remove it and take the lock, and the second then remove that new lock and take it too."""
+    text, outcome = delete_judged(name, lambda text: may_clear(name, text))
     if outcome == DELETED:
         print(f'{name}: removed the lock of {first_line(text)}, whose lock.py process has ended', flush=True)
 
@@ -247,9 +270,17 @@ def delete_judged(name, judge, attempts=1, pause=0.05):
             if text is None:
                 buffer, size = ctypes.create_string_buffer(4096), ctypes.c_ulong()
                 kernel32.SetFilePointerEx(handle, 0, None, 0)
-                if not kernel32.ReadFile(handle, buffer, len(buffer), ctypes.byref(size), None):
+                parts = []
+                while True:
+                    if not kernel32.ReadFile(handle, buffer, len(buffer), ctypes.byref(size), None):
+                        parts = None
+                        break
+                    if not size.value:
+                        break
+                    parts.append(buffer.raw[: size.value])
+                if parts is None:
                     continue
-                text = buffer.raw[: size.value].decode('utf-8', errors='replace').replace('\r\n', '\n')  # as read_text
+                text = b''.join(parts).decode('utf-8', errors='replace').replace('\r\n', '\n')  # as read_text
                 if not judge(text):
                     return text, KEPT
             deleting = kernel32.ReOpenFile(handle, GENERIC_READ | DELETE, SHARE_READ_DELETE, 0)
@@ -308,49 +339,151 @@ def held_by(name):
     return f'{name} held by: {holding(name)}'
 
 
+def queue_path(name):
+    """The contender queue directory for `name` (`<lock>.queue`; build locks share vita-build's queue)."""
+    domain = path('vita-build') if name in BUILD_LOCKS else path(name)
+    return domain.with_suffix(domain.suffix + '.queue')
+
+
+def waiters(name):
+    """Live wait ticket names in `name`'s queue, in arrival order (stale tickets ignored)."""
+    queue = queue_path(name)
+    if not queue.exists():
+        return []
+    live = []
+    for entry in sorted(queue.glob('*.wait')):
+        parts = entry.stem.split('-', 4)
+        if len(parts) != 5 or parts[4] != name:
+            continue
+        if not stale_text(f'pid {parts[1]} {parts[2]}'):
+            live.append(entry.name)
+    return live
+
+
+@contextmanager
+def admission(name, wait, reader, end):
+    """Register once in `<lock>.queue/*.wait`, so a later conflicting taker cannot jump ahead between polls."""
+    queue = queue_path(name)
+    queue.mkdir(parents=True, exist_ok=True)
+    ticket = None
+    try:
+        while ticket is None:
+            # Serialize registration and checking. Windows releases this byte lock on process exit.
+            with (queue / 'admission').open('a+b') as gate:
+                gate.seek(0)
+                try:
+                    msvcrt.locking(gate.fileno(), msvcrt.LK_NBLCK, 1)
+                except OSError as error:
+                    if error.errno not in (13, 36):
+                        raise
+                else:
+                    try:
+                        stamp = time.monotonic_ns()
+                        if wait > 0:
+                            start = process_start(os.getpid())
+                            ticket = queue / f'{stamp:020d}-{os.getpid()}-{start}-{int(reader)}-{name}.wait'
+                            ticket.touch(exist_ok=False)
+                        else:
+                            stamp = None
+                            ticket = False
+                        earlier = queued_ahead(queue, stamp, name, reader)
+                    finally:
+                        gate.seek(0)
+                        msvcrt.locking(gate.fileno(), msvcrt.LK_UNLCK, 1)
+                    break
+            if time.monotonic() >= end:
+                yield False, queue, True
+                return
+            time.sleep(min(0.05, max(0, end - time.monotonic())))
+        yield ticket, queue, earlier
+    finally:
+        if ticket:
+            ticket.unlink(missing_ok=True)
+
+
+def queued_ahead(queue, stamp, name, reader):
+    """Whether an earlier live conflicting ticket is ahead of `stamp` in `queue` (stale tickets are removed)."""
+    for entry in sorted(queue.glob('*.wait')):
+        parts = entry.stem.split('-', 4)
+        if len(parts) != 5:
+            continue
+        when, pid, start, reading, other = parts
+        if stamp is not None and int(when) >= stamp:
+            break
+        if other != name and (reader or reading == '1'):
+            continue
+        if stale_text(f'pid {pid} {start}'):
+            entry.unlink(missing_ok=True)
+        elif entry.exists():
+            return True
+    return False
+
+
+def publish(lock, text):
+    """Publish complete contents at once. On Windows rename fails if the destination exists."""
+    with tempfile.NamedTemporaryFile(dir=lock.parent, delete=False) as file:
+        file.write(text.encode('utf-8'))
+    pending = Path(file.name)
+    try:
+        pending.rename(lock)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
 def take(name, holder, wait, process=False, reader=False):
     """process: name this process in the lock (run), so a lock it can no longer release counts as free.
     reader: a job that only reads what the build lock guards (vita.py's sync of the PS Vita build): it
     doesn't wait for the other build lock, and the other doesn't wait for it (building)."""
     lock = path(name)
+    # A fresh clone has no work/ yet (build.py takes vita-build before setup makes it), and the shared
+    # vita-device lock's folder may not exist either.
+    lock.parent.mkdir(parents=True, exist_ok=True)
     others = [] if reader else other_build_locks(name)
-    end = time.time() + wait
+    if not math.isfinite(wait) or wait < 0:
+        sys.exit('--wait must be a finite, non-negative number')
+    if not owner(holder) or len(holder.splitlines()) != 1 or not holder.isprintable():
+        sys.exit('holder must be one printable line with a name')
+    end = time.monotonic() + wait
     own = f'pid {os.getpid()} {process_start(os.getpid())}\n' if process else ''
     own += f'{READER}\n' if reader else ''
     waiting = False
-    # A fresh clone has no work/ yet (build.py takes vita-build before setup makes it), and the shared
-    # vita-device lock's folder may not exist either: os.open would raise FileNotFoundError.
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    while True:
-        for other in [name, *others]:
-            clear_stale(other)
-        busy = next((other for other in others if building(other)), None)
-        if busy is None:
-            try:
-                fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            except (FileExistsError, PermissionError):  # PermissionError: the old one is being deleted
-                busy = name
-            else:
-                os.write(fd, f'{holder} {time.strftime("%H:%M")}\n{own}'.encode())
-                os.close(fd)
+    with admission(name, wait, reader, end) as (ticket, queue, queued):
+        while True:
+            if not queued:
+                for other in [name, *others]:
+                    clear_stale(other)
                 busy = next((other for other in others if building(other)), None)
                 if busy is None:
-                    return 0
-                remove(lock)  # the other build lock was taken in between: one pipeline at a time
-        if time.time() >= end:
-            print(held_by(busy), flush=True)
-            return NOT_TAKEN
-        if not waiting:
-            waiting = True
-            print(f'{held_by(busy)}; waiting up to {wait:.0f} s for {name}', flush=True)
-        time.sleep(POLL_SECONDS)
+                    try:
+                        publish(lock, f'{holder} {time.strftime("%H:%M")}\n{own}')
+                    except (FileExistsError, PermissionError):  # old lock exists or is being deleted
+                        busy = name
+                    else:
+                        busy = next((other for other in others if building(other)), None)
+                        if busy is None:
+                            return 0
+                        remove(lock)  # the other build lock was taken in between: one pipeline at a time
+            message = 'earlier waiter' if queued else held_by(busy)
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                print(f'{name}: {message}', flush=True)
+                return NOT_TAKEN
+            if not waiting:
+                waiting = True
+                print(f'{message}; waiting up to {wait:.0f} s for {name}', flush=True)
+            time.sleep(min(POLL_SECONDS, remaining))
+            if not ticket:
+                return NOT_TAKEN
+            queued = queued_ahead(queue, int(ticket.name.split('-', 1)[0]), name, reader)
 
 
 def wait_free(name, wait):
     """Wait until name could be taken (it and, for a build lock, the other one free) without taking
     it: 0, or NOT_TAKEN after wait seconds. Another job may take it before the caller does. A reader
     holding the other build lock doesn't count (take's reader), one holding name does."""
-    end = time.time() + wait
+    if not math.isfinite(wait) or wait < 0:
+        sys.exit('--wait must be a finite, non-negative number')
+    end = time.monotonic() + wait
     others = other_build_locks(name)
     waiting = False
     while True:
@@ -359,13 +492,13 @@ def wait_free(name, wait):
         busy = name if path(name).exists() else next((other for other in others if building(other)), None)
         if busy is None:
             return 0
-        if time.time() >= end:
+        if time.monotonic() >= end:
             print(held_by(busy), flush=True)
             return NOT_TAKEN
         if not waiting:
             waiting = True
             print(f'{held_by(busy)}; waiting up to {wait:.0f} s', flush=True)
-        time.sleep(max(0.0, min(POLL_SECONDS, end - time.time())))
+        time.sleep(max(0.0, min(POLL_SECONDS, end - time.monotonic())))
 
 
 def owner(text):
@@ -382,15 +515,33 @@ def is_person(text):
 
 
 def release(name, holder):
-    """Remove the lock if holder holds it. Checked and deleted through one handle (delete_judged): read,
-    then unlinked by name, a release could delete the lock another job took in between (after a second
-    release of the same holder, say)."""
+    """Remove the lock if holder holds it (and for a process-bound lock, this process owns it, unless it is a dead
+    protected user hold on vita-device). Checked and deleted through one handle (delete_judged): read, then unlinked
+    by name, a release could delete the lock another job took in between (after a second release of the same holder,
+    say)."""
     # The whole name must match: "a" must not release "ab: ..." (or "" anyone's lock).
     mine = owner(holder)
-    text, outcome = delete_judged(name, lambda text: bool(mine) and owner(first_line(text) or '') == mine, attempts=40)
+
+    def ours_to_release(text):
+        held = first_line(text)
+        process = pid_line(text)
+        return (
+            held is not None
+            and bool(mine)
+            and owner(held) == mine
+            and (
+                process is None
+                or (process[0] == os.getpid() and process[1] == process_start(os.getpid()))
+                or (name == 'vita-device' and user_holder(text) and stale_text(text))
+            )
+        )
+
+    text, outcome = delete_judged(name, ours_to_release, attempts=40)
     if outcome in (FREE, DELETED):
         return 0
     if outcome == KEPT:
+        if first_line(text) is None:
+            return 0  # an empty file: nobody's yet (as when free)
         print(f'{name} is held by someone else: {first_line(text)}')
         return 1
     print(f'{name}: could not remove the lock; another job kept it open')
@@ -404,13 +555,21 @@ def held_here():
 
 
 def ours(name):
-    """Whether this process may act as the lock's holder: a run it is in holds it (held_here), <PREFIX>_HOLDER
-    names the holder of a lock taken with take, or the lock names a `run` whose lock.py process is an
-    ancestor of this one (held_by_ancestor: another port's lock.py run, whose variables aren't ours)."""
+    """Whether this process may act as the lock's holder: a run it is in holds it (held_here, verified by
+    <PREFIX>_DEVICE_LOCK_PID or ancestry when vita-device has a protected user hold), <PREFIX>_HOLDER names the holder
+    of a manual lock taken with take, or the lock names a `run` whose lock.py process is an ancestor of this one
+    (held_by_ancestor: another port's lock.py run, whose variables aren't ours)."""
+    text = text_of(name)
     if name in held_here():
+        if name == 'vita-device' and user_holder(text):
+            receipt = pid_line('pid ' + os.environ.get(variable('DEVICE_LOCK_PID'), ''))
+            if receipt is not None and receipt == pid_line(text) and not stale_text(text):
+                return True
+            return held_by_ancestor(name)
         return True
-    text, mine = holder_of(name), os.environ.get(variable('HOLDER'), '')
-    if text and mine and owner(mine) == owner(text):
+    mine = os.environ.get(variable('HOLDER'), '')
+    held = first_line(text)
+    if held and mine and pid_line(text) is None and owner(mine) == owner(held):
         return True
     return held_by_ancestor(name)
 
@@ -495,7 +654,10 @@ def run(name, holder, wait, command):
         return NOT_TAKEN
     try:
         locks = ','.join(dict.fromkeys([*held_here(), name]))
-        return run_to_end(command, {**os.environ, variable('LOCK'): name, variable('LOCKS'): locks})
+        env = {**os.environ, variable('LOCK'): name, variable('LOCKS'): locks}
+        if name == 'vita-device':
+            env[variable('DEVICE_LOCK_PID')] = f'{os.getpid()} {process_start(os.getpid())}'
+        return run_to_end(command, env)
     finally:
         release(name, holder)
 
@@ -516,15 +678,22 @@ def run_to_end(command, env):
             return INTERRUPTED if interrupted else code
 
 
+_job_handle = None
+
+
 def join_job_ending_with_this_process():
     """Put this process in a Windows job that kills its processes when its last handle closes. The
     only handle is this process's, never closed, so whatever the command starts (the pipeline, the
     Unity editor it runs) ends when lock.py ends, however that happens: a killed lock.py would leave
     its Unity editor building."""
+    global _job_handle
+    if _job_handle is not None:
+        return
     kernel32 = winapi.kernel32
     try:
         job = winapi.kill_on_close_job()
         winapi.check(kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess()), 'AssignProcessToJobObject')
+        _job_handle = job
     except OSError as error:
         print(f'lock.py: could not put the command in a job ({error}); it can outlive lock.py')
 
@@ -553,7 +722,9 @@ def main(argv):
     if args.action == 'status':
         for name in LOCKS:
             note = ' (stale: its lock.py has ended; the next take removes it)' if stale(name) else ''
-            print(f'{name:12} {holding(name)}{note}')
+            waiting = waiters(name)
+            queued = f' ({len(waiting)} waiting)' if waiting else ''
+            print(f'{name:12} {holding(name)}{note}{queued}')
         return 0
     if args.action == 'wait':
         if args.name is None:

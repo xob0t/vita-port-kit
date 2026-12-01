@@ -77,18 +77,30 @@ def load(path=None):
     if _loaded:
         return
     _loaded = True
-    if path is None:
-        p = port.current()
-        name = p.extra.get('builder', {}).get('hooks')
-        if not name:
-            return
-        path = p.root / name
-    if not path.is_file():
-        raise FileNotFoundError(f'port.toml [builder] hooks: {path} does not exist')
-    spec = importlib.util.spec_from_file_location('vitakit_port_builder_hooks', path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
+    before_hooks = {k: list(v) if k in MANY else v for k, v in _hooks.items()}
+    before_module = sys.modules.get('vitakit_port_builder_hooks')
+    try:
+        if path is None:
+            p = port.current()
+            name = p.extra.get('builder', {}).get('hooks')
+            if not name:
+                return
+            path = p.root / name
+        if not path.is_file():
+            raise FileNotFoundError(f'port.toml [builder] hooks: {path} does not exist')
+        spec = importlib.util.spec_from_file_location('vitakit_port_builder_hooks', path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+    except BaseException:
+        _loaded = False
+        _hooks.clear()
+        _hooks.update(before_hooks)
+        if before_module is None:
+            sys.modules.pop('vitakit_port_builder_hooks', None)
+        else:
+            sys.modules['vitakit_port_builder_hooks'] = before_module
+        raise
 
 
 def reset():

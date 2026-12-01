@@ -86,6 +86,7 @@ An SDK that `SCE_PSP2_SDK_DIR` already names stays where it is.
 - `docs/downgrade.md` covers the stages, the `Pipeline` class, the rule hooks and the shared tools.
 - `docs/builder.md` covers the editor-free PS Vita builder, its `[builder]` options and hooks, and the app version.
 - `docs/assets.md` covers the C#, C and patches the kit compiles for each port, and the switches that select per-game behaviour.
+- `docs/trophies.md` covers PS Vita trophy packs (`[trophies]` in `port.toml`), the native trophy plugin, runtime unlocking and NoTrpDrm.
 
 ## License
 

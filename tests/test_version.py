@@ -69,6 +69,22 @@ def test_not_a_repository(tmp_path):
     assert version.app_version(tmp_path).version == '01.00'
 
 
+def test_ignores_enclosing_repo_but_honors_worktree_git_file(repo, tmp_path):
+    git(repo, 'tag', 'v9.8.7')
+    nested = repo / 'nested-port'
+    nested.mkdir()
+    found = version.app_version(nested)
+    assert found.version == '01.00'
+    assert found.tag is None
+    assert found.why
+
+    wt = tmp_path / 'wt'
+    git(repo, 'worktree', 'add', '-q', '--detach', str(wt), 'HEAD')
+    assert (wt / '.git').is_file()
+    wt_found = version.app_version(wt)
+    assert (wt_found.version, wt_found.tag, wt_found.why) == ('09.87', 'v9.8.7', '')
+
+
 def test_version_file_when_no_git(tmp_path):
     (tmp_path / 'VERSION').write_text('v1.4.3\n', encoding='utf-8')
     found = version.app_version(tmp_path)

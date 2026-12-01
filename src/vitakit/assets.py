@@ -59,12 +59,16 @@ UNITY = ['unity/BuildUtil.cs', 'unity/DowngradeBuild.cs']
 USCSANDBOX_PATCHES = ['patches/uscsandbox-swizzle.patch', 'patches/uscsandbox-staterefs.patch',
                       'patches/uscsandbox-tiers.patch']  # fmt: skip
 
-# Placeholders, matched only at the start of a word (see the module's doc).
+# Placeholders, matched in a single pass only at the start of a word (see the module's doc).
+# The kit-flag branch matches either a path segment (/kit/ or /kit") or a standalone flag/identifier prefix
+# (-kit-..., -kitScenes, .kit-..., kit_...) without matching hyphenated words like "vita-port-kit" or quoted '"kit"'.
 _START = r'(?<![A-Za-z0-9_])'
-_GAME_ASSEMBLY = re.compile(_START + r'Recovered\.KitGame(?![A-Za-z0-9_])')
-_PREFIX = re.compile(_START + r'Kit(?=[A-Z])')
-_FLAG = re.compile(_START + r'kit(?=[A-Z/"_-])')
-_ENV = re.compile(_START + r'KIT(?=_)')
+_PLACEHOLDER = re.compile(
+    rf'(?P<game_assembly>{_START}Recovered\.KitGame(?![A-Za-z0-9_]))'
+    rf'|(?P<prefix>{_START}Kit(?=[A-Z]))'
+    rf'|(?P<flag>(?:(?<=/)kit(?=[/"])|{_START}(?<![A-Za-z0-9_]-)kit(?=[A-Z_-])))'
+    rf'|(?P<env>{_START}KIT(?=_))'
+)
 # The files render rewrites; others (the patches) are copied as they are.
 TEXT_SUFFIXES = {'.cs', '.c', '.h', '.ps1', '.sh', '.js', '.in'}
 
@@ -118,11 +122,14 @@ def path(relative):
 
 
 def render(text, names):
-    """The text with the placeholders replaced by a port's names."""
-    text = _GAME_ASSEMBLY.sub(names.game_assembly, text)
-    text = _PREFIX.sub(names.prefix, text)
-    text = _FLAG.sub(names.flag, text)
-    return _ENV.sub(names.env, text)
+    """The text with the placeholders replaced by a port's names, in a single pass."""
+    replacements = {
+        'game_assembly': names.game_assembly,
+        'prefix': names.prefix,
+        'flag': names.flag,
+        'env': names.env,
+    }
+    return _PLACEHOLDER.sub(lambda m: replacements[m.lastgroup], text)
 
 
 def read(relative, names=None):

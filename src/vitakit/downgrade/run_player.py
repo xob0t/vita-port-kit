@@ -136,7 +136,7 @@ def run(exe: Path, log: Path, arguments, timeout=None, on_start=None):
     on_start(pid), if given, is called with the player's process id once it runs and may return a
     function to call when the run ends (fightbench.py's vitalike duty cycle)."""
     desktop_name = desktop_name_of_port()
-    flag = f'-{port.current().game.slug}-'
+    flag = f'-{port.current().flag}-'
     desktop = user32.CreateDesktopW(desktop_name, None, None, 0, GENERIC_ALL, None)
     if not desktop:
         raise OSError(ctypes.get_last_error(), 'CreateDesktop failed')

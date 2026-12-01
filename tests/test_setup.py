@@ -290,3 +290,79 @@ def test_vita_only_setup_implies_vita_and_skips_editor(make_port, monkeypatch):
         assert sys.modules['port_setup_extra'].called == [True]
     finally:
         sys.modules.pop('port_setup_extra', None)
+
+
+def test_build_vita_windows_forwards_windows_and_installs_editor(make_port, monkeypatch, capsys):
+    """build.py --vita --windows forwards --windows to setup.py, and setup.py installs the editor for Windows alongside
+    the builder's PS Vita files."""
+    from vitakit import build
+
+    make_port()
+    build.main(['--vita', '--windows', '--dry-run'])
+    out = capsys.readouterr().out
+    setup_line = next(line for line in out.splitlines() if line.startswith('setup:'))
+    assert '--vita' in setup_line
+    assert '--windows' in setup_line
+
+    called = []
+    for method in (
+        'python',
+        'unity',
+        'unity_files',
+        'vc_runtime',
+        'assetripper',
+        'dotnet',
+        'cecil',
+        'game',
+        'vita_sdk',
+        'unigate',
+        'cache_server',
+        'license',
+    ):
+        monkeypatch.setattr(setup.Setup, method, lambda self, *a, _m=method: called.append((_m, a)))
+    setup.main(['--vita', '--windows', '--dry-run'])
+    assert ('unity', ('editor',)) in called
+    assert ('unity_files', ()) in called
+    assert ('vita_sdk', ()) in called
+    assert ('unigate', ()) in called
+    assert ('license', ('windows',)) in called
+
+
+def test_verify_assetripper_rejects_missing_version_info(tmp_path, monkeypatch):
+    """A corrupt or non-PE AssetRipper.GUI.Free.exe has no version resource and must be rejected by adopt."""
+    assert setup.verify_assetripper(tmp_path) == f'no {setup.ASSETRIPPER.name}'
+    exe = tmp_path / setup.ASSETRIPPER.name
+    exe.write_bytes(b'not a valid PE executable')
+    assert setup.verify_assetripper(tmp_path) != ''
+
+    monkeypatch.setattr(doctor, 'file_version', lambda _path: (1, 9, 0, 0))
+    assert 'not 2.0.0' in setup.verify_assetripper(tmp_path)
+
+    monkeypatch.setattr(doctor, 'file_version', lambda _path: (2, 0, 0, 0))
+    assert setup.verify_assetripper(tmp_path) == ''
+
+
+def test_setup_assetripper_skips_stock_when_port_names_custom(make_port, kit_home, monkeypatch):
+    stock = kit_home / f'assetripper-{setup.ASSETRIPPER_VERSION}' / 'AssetRipper.GUI.Free.exe'
+    stock.parent.mkdir(parents=True)
+    stock.write_bytes(b'stock')
+    monkeypatch.setattr(setup, 'ASSETRIPPER', stock)
+
+    root = make_port('[paths]\nassetripper = "tools/external/ar-patched/AssetRipper.GUI.Free.exe"\n')
+    custom = root / 'tools' / 'external' / 'ar-patched' / 'AssetRipper.GUI.Free.exe'
+    messages = []
+    installer = setup.Setup(SimpleNamespace(dry_run=False))
+    monkeypatch.setattr(installer, 'say', lambda step, msg: messages.append((step, msg)))
+    monkeypatch.setattr(setup, 'download', lambda *a, **kw: pytest.fail('must not download stock AssetRipper'))
+
+    installer.assetripper()
+    assert len(messages) == 1
+    assert 'skipped stock' in messages[0][1]
+    assert 'already installed' not in messages[0][1]
+    assert str(custom) in messages[0][1]
+
+    custom.parent.mkdir(parents=True)
+    custom.write_bytes(b'patched')
+    messages.clear()
+    installer.assetripper()
+    assert messages == [('assetripper', f'using port AssetRipper ({custom})')]
