@@ -722,6 +722,7 @@ SHORTHAND_EXCLUSIONS = {
     'nodynlightmap': {'DYNAMICLIGHTMAP_ON'},
     'nodirlightmap': {'DIRLIGHTMAP_COMBINED', 'DIRLIGHTMAP_SEPARATE'},
     'noshadowmask': {'SHADOWS_SHADOWMASK', 'LIGHTMAP_SHADOW_MIXING'},
+    'novertexlight': {'VERTEXLIGHT_ON'},
     'novertexlights': {'VERTEXLIGHT_ON'},
     'nofog': {'FOG_LINEAR', 'FOG_EXP', 'FOG_EXP2'},
     'noshadow': {'SHADOWS_SCREEN', 'SHADOWS_DEPTH', 'SHADOWS_CUBE', 'SHADOWS_SOFT'},

@@ -140,7 +140,7 @@ def target_size(width, height, settings, resize=None):
     - False: its own size.
     - 'importer': Unity 2018.2's TextureImporter rules (maxTextureSize, then nPOTScale for non-sprites, leaving
       nPOTScale=0 sprites at their original size so YAML sprites keep their pixel rects).
-    - True: maxTextureSize, and powers of two whenever compressed or nPOTScale is set (Rubinite / SUPERHOT)."""
+    - True: maxTextureSize, and powers of two whenever compressed or nPOTScale is set."""
     mode = RESIZE if resize is None else resize
     if not mode:
         return width, height

@@ -3,16 +3,21 @@ prefab expansion, and scene hooks."""
 
 import types
 
+import pytest
+
 from vitakit.builder import (
     animation,
     assets,
     build,
+    check_levels,
     classes,
     convert,
     hooks,
     layout,
     mixer,
     options,
+    paths,
+    references,
     scene,
     shader_object,
     typehash,
@@ -213,8 +218,165 @@ def test_shader_shorthand_exclusions():
             [None, 'LIGHTMAP_ON'],
             [None, 'VERTEXLIGHT_ON'],
         ]
-        got = shader_object.directive_sets('multi_compile_fwdbase', ['nolightmap', 'novertexlights'])
+        got = shader_object.directive_sets('multi_compile_fwdbase', ['nolightmap', 'novertexlight'])
         assert got == [['DIRECTIONAL'], [None], [None]]
     finally:
         shader_object.SHORTHANDS.clear()
         shader_object.SHORTHANDS.update(orig)
+
+
+def test_prefab_stripped_proxies_array_size_removed_and_parenting(tmp_path):
+    prefab_guid = 'd' * 32
+    assets_dir = tmp_path / 'Assets'
+    assets_dir.mkdir()
+    (assets_dir / 'Prop.prefab').write_text(
+        '%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n'
+        '--- !u!1001 &100100000\nPrefab:\n  m_RootGameObject: {fileID: 10}\n  m_IsPrefabAsset: 1\n'
+        '--- !u!1 &10\nGameObject:\n  m_Component:\n  - component: {fileID: 20}\n  - component: {fileID: 30}\n'
+        '  - component: {fileID: 40}\n  m_Name: Prop\n  m_IsActive: 1\n'
+        '--- !u!4 &20\nTransform:\n  m_GameObject: {fileID: 10}\n  m_Children: []\n  m_Father: {fileID: 0}\n'
+        '--- !u!23 &30\nMeshRenderer:\n  m_GameObject: {fileID: 10}\n'
+        '  m_Materials:\n  - {fileID: 1}\n  - {fileID: 2}\n  - {fileID: 3}\n'
+        '--- !u!65 &40\nBoxCollider:\n  m_GameObject: {fileID: 10}\n',
+        encoding='utf-8',
+    )
+    (assets_dir / 'Prop.prefab.meta').write_text(f'fileFormatVersion: 2\nguid: {prefab_guid}\n', encoding='utf-8')
+    sc_path = assets_dir / 'Level.unity'
+    sc_path.write_text(
+        '%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n'
+        '--- !u!1 &100\nGameObject:\n  m_Component:\n  - component: {fileID: 101}\n  m_Name: Holder\n'
+        '--- !u!4 &101\nTransform:\n  m_GameObject: {fileID: 100}\n  m_Children:\n  - {fileID: 777}\n'
+        '  m_Father: {fileID: 0}\n'
+        '--- !u!114 &102\nMonoBehaviour:\n  m_GameObject: {fileID: 100}\n  targetTransform: {fileID: 777}\n'
+        '  targetRenderer: {fileID: 888}\n'
+        '--- !u!4 &777 stripped\nTransform:\n'
+        f'  m_CorrespondingSourceObject: {{fileID: 20, guid: {prefab_guid}, type: 2}}\n'
+        '  m_PrefabInternal: {fileID: 500}\n'
+        '--- !u!23 &888 stripped\nMeshRenderer:\n'
+        f'  m_CorrespondingSourceObject: {{fileID: 30, guid: {prefab_guid}, type: 2}}\n'
+        '  m_PrefabInternal: {fileID: 500}\n'
+        '--- !u!1001 &500\nPrefab:\n  m_Modification:\n    m_TransformParent: {fileID: 101}\n'
+        '    m_Modifications:\n'
+        f'    - target: {{fileID: 30, guid: {prefab_guid}, type: 2}}\n'
+        '      propertyPath: m_Materials.Array.size\n      value: 1\n      objectReference: {fileID: 0}\n'
+        '    m_RemovedComponents:\n'
+        f'    - {{fileID: 40, guid: {prefab_guid}, type: 2}}\n'
+        f'  m_SourcePrefab: {{fileID: 100100000, guid: {prefab_guid}, type: 2}}\n  m_IsPrefabAsset: 0\n',
+        encoding='utf-8',
+    )
+    sc = scene.Scene(sc_path, project=tmp_path)
+    # Stripped proxy IDs are preserved as the expanded objects' fileIDs and no stripped docs remain.
+    assert not any(d.stripped for d in sc.docs)
+    assert sc.by_id[777].class_id == 4
+    assert sc.by_id[888].class_id == 23
+    # Parenting did not duplicate the existing child entry in m_Children.
+    assert [int(c['fileID']) for c in sc.by_id[101].fields['m_Children']] == [777]
+    assert int(sc.by_id[777].fields['m_Father']['fileID']) == 101
+    # Array.size shrunk m_Materials cleanly.
+    assert sc.by_id[888].fields['m_Materials'] == [{'fileID': '1'}]
+    # Removed component was stripped from both docs and GameObject.m_Component.
+    assert not any(d.class_id == 65 for d in sc.docs)
+    prop_go = sc.by_id[int(sc.by_id[777].fields['m_GameObject']['fileID'])]
+    assert len(prop_go.fields['m_Component']) == 2
+
+
+def test_prefab_nested_expansion_and_cycle_detection(tmp_path):
+    inner_guid = 'e' * 32
+    outer_guid = 'f' * 32
+    assets_dir = tmp_path / 'Assets'
+    assets_dir.mkdir()
+    (assets_dir / 'Inner.prefab').write_text(
+        '%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n'
+        '--- !u!1001 &100100000\nPrefab:\n  m_RootGameObject: {fileID: 10}\n  m_IsPrefabAsset: 1\n'
+        '--- !u!1 &10\nGameObject:\n  m_Component:\n  - component: {fileID: 20}\n  m_Name: InnerLeaf\n'
+        '--- !u!4 &20\nTransform:\n  m_GameObject: {fileID: 10}\n  m_Children: []\n  m_Father: {fileID: 0}\n',
+        encoding='utf-8',
+    )
+    (assets_dir / 'Inner.prefab.meta').write_text(f'fileFormatVersion: 2\nguid: {inner_guid}\n', encoding='utf-8')
+    (assets_dir / 'Outer.prefab').write_text(
+        '%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n'
+        '--- !u!1001 &100100000\nPrefab:\n  m_RootGameObject: {fileID: 10}\n  m_IsPrefabAsset: 1\n'
+        '--- !u!1 &10\nGameObject:\n  m_Component:\n  - component: {fileID: 20}\n  m_Name: OuterRoot\n'
+        '--- !u!4 &20\nTransform:\n  m_GameObject: {fileID: 10}\n  m_Children: []\n  m_Father: {fileID: 0}\n'
+        '--- !u!1001 &30\nPrefab:\n  m_Modification:\n    m_TransformParent: {fileID: 20}\n'
+        '    m_Modifications: []\n    m_RemovedComponents: []\n'
+        f'  m_SourcePrefab: {{fileID: 100100000, guid: {inner_guid}, type: 2}}\n  m_IsPrefabAsset: 0\n',
+        encoding='utf-8',
+    )
+    (assets_dir / 'Outer.prefab.meta').write_text(f'fileFormatVersion: 2\nguid: {outer_guid}\n', encoding='utf-8')
+    sc_path = assets_dir / 'Nested.unity'
+    sc_path.write_text(
+        '%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n'
+        '--- !u!1001 &500\nPrefab:\n  m_Modification:\n    m_TransformParent: {fileID: 0}\n'
+        '    m_Modifications: []\n    m_RemovedComponents: []\n'
+        f'  m_SourcePrefab: {{fileID: 100100000, guid: {outer_guid}, type: 2}}\n  m_IsPrefabAsset: 0\n',
+        encoding='utf-8',
+    )
+    sc = scene.Scene(sc_path, project=tmp_path)
+    go_names = {d.fields['m_Name'] for d in sc.docs if d.class_id == 1}
+    assert go_names == {'OuterRoot', 'InnerLeaf'}
+
+    # Cycle detection raises ValueError instead of recursing forever.
+    (assets_dir / 'Inner.prefab').write_text(
+        '%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n'
+        '--- !u!1001 &100100000\nPrefab:\n  m_RootGameObject: {fileID: 10}\n  m_IsPrefabAsset: 1\n'
+        '--- !u!1001 &30\nPrefab:\n  m_Modification:\n    m_TransformParent: {fileID: 0}\n'
+        f'  m_SourcePrefab: {{fileID: 100100000, guid: {outer_guid}, type: 2}}\n  m_IsPrefabAsset: 0\n',
+        encoding='utf-8',
+    )
+    with pytest.raises(ValueError, match='Prefab cycle'):
+        scene.Scene(sc_path, project=tmp_path)
+
+
+def test_scene_rejects_explicit_file_id_collisions(tmp_path):
+    sc_path = tmp_path / 'Simple.unity'
+    sc_path.write_text(
+        '%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1 &10\nGameObject:\n  m_Name: Root\n',
+        encoding='utf-8',
+    )
+    sc = scene.Scene(sc_path)
+    with pytest.raises(ValueError, match='file_id 10'):
+        sc.add_doc(1, 'GameObject', {'m_Name': 'Dup'}, file_id=10)
+    with pytest.raises(ValueError, match='file_id 10'):
+        sc.add_synthetic(43, {'m_Name': 'Dup'}, file_id=10)
+    syn_id = sc.add_synthetic(43, {'m_Name': 'MeshA'}, file_id=50)
+    assert syn_id == 50
+    with pytest.raises(ValueError, match='file_id 50'):
+        sc.add_doc(1, 'GameObject', {'m_Name': 'DupSyn'}, file_id=50)
+    with pytest.raises(ValueError, match='file_id 50'):
+        sc.add_synthetic(43, {'m_Name': 'DupSyn2'}, file_id=50)
+
+
+def test_yaml_refs_traverses_tuples_for_synthetic_materials():
+    tex_guid = '1' * 32
+    mat_data = {
+        'm_Name': 'BakedMat',
+        'm_SavedProperties': {
+            'm_TexEnvs': [('_MainTex', {'m_Texture': {'fileID': 2800000, 'guid': tex_guid, 'type': 3}})],
+        },
+    }
+    found = []
+    references.yaml_refs(mat_data, found)
+    assert found == [(tex_guid, 2800000)]
+
+
+def test_check_levels_runs_process_scene_and_signatures_synthetic(tmp_path, monkeypatch):
+    assets_dir = tmp_path / 'Assets'
+    assets_dir.mkdir()
+    (assets_dir / 'S.unity').write_text(
+        '%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!104 &1\nRenderSettings:\n  m_AmbientMode: 0\n',
+        encoding='utf-8',
+    )
+    monkeypatch.setattr(paths, 'PROJECT', tmp_path)
+    try:
+        hooks.reset()
+        hooks._loaded = True
+        hooks.register('process_scene', lambda sc, _info: sc.add_synthetic(43, {'m_Name': 'BakedMesh'}))
+        sc = check_levels.load_scene(0, [{'path': 'Assets/S.unity', 'enabled': True}])
+        objs = sc.objects()
+        sigs = check_levels.yaml_signatures(objs, lambda _r: ('', ''))
+        assert (43, 'BakedMesh', 0) in sigs.values()
+        assert (104, '', 0) in sigs.values()
+    finally:
+        hooks.reset()
+        hooks.load()

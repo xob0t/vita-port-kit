@@ -80,13 +80,16 @@ def _remap_refs(value, remap):
 def _apply_property_path(fields, prop_path, value, obj_ref):
     """Apply one Prefab m_Modification entry to a YAML doc's fields dict."""
     parts = prop_path.split('.')
-    # Collapse '<name>.Array.data[N]' segments into (name, index) steps.
+    # Collapse '<name>.Array.data[N]' and '<name>.Array.size' segments into (name, index_or_size) steps.
     steps = []
     i = 0
     while i < len(parts):
         if i + 2 < len(parts) and parts[i + 1] == 'Array' and parts[i + 2].startswith('data['):
             idx = int(parts[i + 2][5:-1])
             steps.append((parts[i], idx))
+            i += 3
+        elif i + 2 < len(parts) and parts[i + 1] == 'Array' and parts[i + 2] == 'size':
+            steps.append((parts[i], 'size'))
             i += 3
         else:
             steps.append((parts[i], None))
@@ -97,10 +100,29 @@ def _apply_property_path(fields, prop_path, value, obj_ref):
             cur[key] = [] if idx is not None else {}
         cur = cur[key]
         if idx is not None:
+            if not isinstance(cur, list):
+                cur = []
             while len(cur) <= idx:
                 cur.append({})
             cur = cur[idx]
     key, idx = steps[-1]
+    if idx == 'size':
+        size = max(0, int(value or 0))
+        arr = cur.get(key)
+        if not isinstance(arr, list):
+            arr = []
+            cur[key] = arr
+        if len(arr) > size:
+            del arr[size:]
+        else:
+            while len(arr) < size:
+                if arr and isinstance(arr[-1], dict):
+                    arr.append(dict(arr[-1]))
+                elif arr and not isinstance(arr[-1], list):
+                    arr.append(arr[-1])
+                else:
+                    arr.append({})
+        return
     use_ref = isinstance(obj_ref, dict) and int(obj_ref.get('fileID', 0)) != 0
     existing = (
         cur[key][idx] if idx is not None and isinstance(cur.get(key), list) and idx < len(cur[key]) else cur.get(key)
@@ -110,7 +132,10 @@ def _apply_property_path(fields, prop_path, value, obj_ref):
     else:
         new_val = str(value) if value is not None else ''
     if idx is not None:
-        arr = cur.setdefault(key, [])
+        arr = cur.get(key)
+        if not isinstance(arr, list):
+            arr = []
+            cur[key] = arr
         while len(arr) <= idx:
             arr.append({})
         arr[idx] = new_val
@@ -118,33 +143,67 @@ def _apply_property_path(fields, prop_path, value, obj_ref):
         cur[key] = new_val
 
 
-def expand_prefabs(docs, project, db=None):
+def _is_prefab_instance(doc):
+    if doc.class_id != 1001 or doc.stripped:
+        return False
+    if str(doc.fields.get('m_IsPrefabAsset', '0')) != '0':
+        return False
+    source = doc.fields.get('m_SourcePrefab') or doc.fields.get('m_ParentPrefab') or {}
+    return bool(source.get('guid'))
+
+
+def expand_prefabs(docs, project, db=None, _seen=frozenset()):
     """Expand Unity 2018.2 Prefab instances (!u!1001, m_IsPrefabAsset == 0) in `docs`."""
-    instances = [d for d in docs if d.class_id == 1001 and str(d.fields.get('m_IsPrefabAsset', '0')) == '0']
+    instances = [d for d in docs if _is_prefab_instance(d)]
     if not instances or project is None:
-        return docs
+        return [d for d in docs if not d.stripped]
+    # Reserve every existing fileID (including stripped proxies) so newly allocated IDs never collide.
     used_ids = {d.file_id for d in docs}
     next_id = max(used_ids, default=1000) + 1
-    by_id = {d.file_id: d for d in docs}
-    out = [d for d in docs if d.class_id != 1001]
+    # Map (prefab_instance_id, source_file_id) -> stripped proxy fileID in the scene.
+    stripped_proxies = {}
+    proxy_alias = {}
+    for d in docs:
+        if not d.stripped:
+            continue
+        inst_ref = d.fields.get('m_PrefabInternal') or d.fields.get('m_PrefabInstance') or {}
+        src_ref = d.fields.get('m_CorrespondingSourceObject') or d.fields.get('m_PrefabParentObject') or {}
+        inst_fid = int(inst_ref.get('fileID', 0))
+        src_fid = int(src_ref.get('fileID', 0))
+        if inst_fid and src_fid:
+            key = (inst_fid, src_fid)
+            if key not in stripped_proxies:
+                stripped_proxies[key] = d.file_id
+            else:
+                proxy_alias[d.file_id] = stripped_proxies[key]
+    instance_ids = {d.file_id for d in instances}
+    out = [d for d in docs if not d.stripped and d.file_id not in instance_ids]
+    by_id = {d.file_id: d for d in out}
+    pending_parents = []
     for inst in instances:
         source = inst.fields.get('m_SourcePrefab') or inst.fields.get('m_ParentPrefab') or {}
         guid = source.get('guid')
         if not guid:
             continue
+        if guid in _seen:
+            raise ValueError(f'Prefab cycle detected involving guid {guid}')
         prefab_path = _find_prefab(guid, project, db)
         if prefab_path is None or not prefab_path.is_file():
             raise FileNotFoundError(f'Prefab instance {inst.file_id}: source prefab guid {guid} not found')
-        prefab_docs = [d for d in unityyaml.load(prefab_path) if not d.stripped]
+        prefab_docs = expand_prefabs(unityyaml.load(prefab_path), project, db, _seen | {guid})
         prefab_header = next((d for d in prefab_docs if d.class_id == 1001), None)
         prefab_body = [d for d in prefab_docs if d.class_id != 1001]
         remap = {}
         for d in prefab_body:
-            while next_id in used_ids:
+            proxy_fid = stripped_proxies.get((inst.file_id, d.file_id))
+            if proxy_fid is not None:
+                remap[d.file_id] = proxy_fid
+            else:
+                while next_id in used_ids:
+                    next_id += 1
+                remap[d.file_id] = next_id
+                used_ids.add(next_id)
                 next_id += 1
-            remap[d.file_id] = next_id
-            used_ids.add(next_id)
-            next_id += 1
         cloned = {}
         for d in prefab_body:
             fields = _remap_refs(d.fields, remap)
@@ -184,7 +243,7 @@ def expand_prefabs(docs, project, db=None):
             prop = m.get('propertyPath') or ''
             if prop:
                 _apply_property_path(nd.fields, prop, m.get('value'), m.get('objectReference'))
-        # Parent root transform if m_TransformParent is set
+        # Record root transform parenting for a second pass (parent may be another expanded prefab instance).
         parent_ref = mod.get('m_TransformParent') or {}
         parent_fid = int(parent_ref.get('fileID', 0))
         if parent_fid:
@@ -192,7 +251,7 @@ def expand_prefabs(docs, project, db=None):
             root_t = next(
                 (
                     nd
-                    for orig_fid, nd in cloned.items()
+                    for nd in cloned.values()
                     if nd.class_id in (4, 224)
                     and (
                         (root_go and int(nd.fields['m_GameObject']['fileID']) == remap.get(root_go))
@@ -202,11 +261,21 @@ def expand_prefabs(docs, project, db=None):
                 None,
             )
             if root_t is not None:
-                root_t.fields['m_Father'] = {'fileID': str(parent_fid)}
-                parent_doc = by_id.get(parent_fid)
-                if parent_doc is not None:
-                    parent_doc.fields.setdefault('m_Children', []).append({'fileID': str(root_t.file_id)})
+                pending_parents.append((root_t, proxy_alias.get(parent_fid, parent_fid)))
+        for nd in cloned.values():
+            by_id[nd.file_id] = nd
         out.extend(cloned.values())
+    for root_t, parent_fid in pending_parents:
+        root_t.fields['m_Father'] = {'fileID': str(parent_fid)}
+        parent_doc = by_id.get(parent_fid)
+        if parent_doc is not None:
+            children = parent_doc.fields.setdefault('m_Children', [])
+            if not any(int(c.get('fileID', 0)) == root_t.file_id for c in children):
+                children.append({'fileID': str(root_t.file_id)})
+    if proxy_alias:
+        out = [
+            unityyaml.Doc(d.class_id, d.file_id, False, d.class_name, _remap_refs(d.fields, proxy_alias)) for d in out
+        ]
     return out
 
 
@@ -280,8 +349,7 @@ class Scene:
 
     def __init__(self, path, project=None, db=None):
         self.path = path
-        raw = [d for d in unityyaml.load(path) if not d.stripped]
-        self.docs = expand_prefabs(raw, project, db)
+        self.docs = expand_prefabs(unityyaml.load(path), project, db)
         self.synthetic = {}  # file_id -> SyntheticObject
         self.by_id = {d.file_id: d for d in self.docs}
         self._next_id = max(self.by_id, default=1000) + 1
@@ -297,14 +365,24 @@ class Scene:
         self.by_id = {d.file_id: d for d in self.docs}
 
     def add_doc(self, class_id, class_name, fields, file_id=None):
-        fid = self.alloc_id() if file_id is None else file_id
+        if file_id is None:
+            fid = self.alloc_id()
+        else:
+            fid = int(file_id)
+            if fid in self.by_id or fid in self.synthetic:
+                raise ValueError(f'Scene already has an object with file_id {fid}')
         doc = unityyaml.Doc(class_id, fid, False, class_name, fields)
         self.docs.append(doc)
         self.by_id[fid] = doc
         return doc
 
     def add_synthetic(self, class_id, data, file_id=None, tree=None, script=None, stream_data=None):
-        fid = self.alloc_id() if file_id is None else file_id
+        if file_id is None:
+            fid = self.alloc_id()
+        else:
+            fid = int(file_id)
+            if fid in self.by_id or fid in self.synthetic:
+                raise ValueError(f'Scene already has an object with file_id {fid}')
         self.synthetic[fid] = SyntheticObject(fid, class_id, data, tree, script, stream_data)
         return fid
 

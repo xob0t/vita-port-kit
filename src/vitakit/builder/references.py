@@ -41,7 +41,7 @@ def yaml_refs(fields, out):
         for k, v in fields.items():
             if k not in EDITOR_FIELDS:
                 yaml_refs(v, out)
-    elif isinstance(fields, list):
+    elif isinstance(fields, (list, tuple)):
         for v in fields:
             yaml_refs(v, out)
 
