@@ -48,7 +48,7 @@ Data:
 - `layout.py`: which file each asset goes to, and the order of objects in it.
 - `placement.py`, `references.py`, `preload.py`: path IDs, references between files, `PreloadData`.
 - `assets.py`: the project's asset index (cached in `WORK/assetdb-<version>.pickle`).
-- `scene.py`, `classes.py`, `convert.py`, `unityyaml.py`: YAML objects into release type trees.
+- `scene.py`, `scene_edit.py`, `mesh_ops.py`, `classes.py`, `convert.py`, `unityyaml.py`: YAML objects into release type trees, plus generic scene-graph editing, mesh combining and atlas texture helpers for `process_scene` hooks.
 - `scripts.py`, `typemodel.py` (+ `typemodel/Program.cs`, `Gen.csproj`), `typehash.py`, `clrmeta.py`: MonoBehaviour field models, their type trees and hashes.
 - `managers.py`, `editor_settings.py`: `globalgamemanagers` and the settings the editor builds with.
 - `animation.py`, `mixer.py`: AnimationClips, AnimatorControllers, AudioMixers.
