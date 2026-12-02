@@ -109,7 +109,8 @@ class Bundle:
             self.placement.where[(g, fid)] = (self.file, path_id(g, fid, self.yaml(g)))
 
     def yaml(self, g):
-        return g != BUILTIN_EXTRA and self.db.by_guid[g].is_yaml
+        a = self.db.by_guid.get(g)
+        return g != BUILTIN_EXTRA and a is not None and a.is_yaml
 
     def own_objects(self, g):
         return [(fid, cid) for fid, cid in self.db.by_guid[g].classes.items() if cid not in EDITOR_ONLY]
@@ -117,7 +118,8 @@ class Bundle:
     def class_of(self, g, fid):
         if g == BUILTIN_EXTRA:
             return builtin_extra()[fid][0]
-        return self.db.by_guid[g].classes.get(fid)
+        a = self.db.by_guid.get(g)
+        return None if a is None else a.classes.get(fid)
 
     def refs(self, key):
         """The objects one object references (an asset's YAML: all of the asset's references)."""

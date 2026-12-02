@@ -337,7 +337,7 @@ def write_all(build, only=frozenset(), compare_files=False):
     extra, ggm = 'Resources/unity_builtin_extra', 'globalgamemanagers'
     rest = [name for name in (extra, ggm) if not only or name in only]
     # AssetBundles by their names (levels/1-1), or all of them with StreamingAssets
-    names = bundles.bundle_names(build.layout.db)
+    names = bundles.bundle_names(build.layout.db) if paths.OPTIONS['asset_bundles'] else {}
     wanted = sorted(n for n in names if not only or n in only or 'StreamingAssets' in only)
 
     def done(name, data, start, missing=None):

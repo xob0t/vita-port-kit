@@ -42,6 +42,8 @@ DEFAULTS = {
     # DXT1 asked for an image with alpha: one-bit alpha (bc1a.py) rather than DXT1's opaque colours, and RGBA32
     # rather than RGB24 for such a texture at a size the PS Vita can't compress.
     'dxt1_punch_alpha': False,
+    # AssetBundles declared by assetBundleName in .meta files; false skips them (e.g. Addressables moved to a scene).
+    'asset_bundles': True,
     # make.py builds the code module on a thread beside the data pass (--serial turns it off for one build).
     'code_module_beside_data': False,
     # make.py removes the data files an older build left in the folder that this one didn't write.
