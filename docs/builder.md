@@ -89,6 +89,7 @@ An unknown key stops the builder.
 | `texture_resize` | `false` | `false` refuses what 2018.2 would downscale; `"importer"` applies `maxTextureSize` and `nPOTScale` as Unity 2018.2's importer does (leaving `nPOTScale=0` sprites at their own size); `true` also scales every compressed texture to powers of two |
 | `texture_mipmaps` | `true` | `false` stores one level whatever the importer says |
 | `dxt1_punch_alpha` | `false` | DXT1 asked for an image with alpha: one-bit alpha (`bc1a.py`), and RGBA32 instead of RGB24 where the PS Vita cannot compress |
+| `asset_bundles` | `true` | `false` skips building AssetBundles declared via `assetBundleName` in `.meta` files |
 | `code_module_beside_data` | `false` | `make.py` builds the code module on a thread beside the data pass (`--serial` turns it off for one run) |
 | `remove_stale` | `false` | `make.py` removes data files an older build left in the folder that this one did not write |
 | `incomplete_marker` | `false` | `<out>.incomplete` beside the folder while `make.py` (or `build.py` alone) writes it |

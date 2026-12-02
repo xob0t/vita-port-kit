@@ -29,6 +29,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -38,6 +39,7 @@ from PIL import Image
 
 from vitakit import common, trophy_icons, trophy_steam
 from vitakit import port as ports
+from vitakit.downgrade import progress
 
 TRP_MAGIC = 0xDCA24D00
 TRP_VERSION = 2
@@ -883,34 +885,53 @@ def fetch(
     p = port_obj or ports.current()
     cfg = load_config(p)
     cdir = cache_dir(p)
-    try:
-        return trophy_steam.fetch(
+    if not force:
+        cached = trophy_steam.load_cache(
             cdir,
             steam_app_id=p.game.steam_app_id,
             language=cfg.language,
             extra_languages=cfg.languages,
-            force=force,
-            api_key=api_key,
-            http_get=http_get,
+            allow_partial=False,
         )
-    except trophy_steam.SteamFetchError as error:
-        if allow_offline:
-            partial = trophy_steam.load_cache(
+        if cached is not None:
+            return cached
+    started = time.monotonic()
+    with progress.step('Fetching Steam achievements') as step:
+        try:
+            cache = trophy_steam.fetch(
                 cdir,
                 steam_app_id=p.game.steam_app_id,
                 language=cfg.language,
                 extra_languages=cfg.languages,
-                allow_partial=True,
+                force=force,
+                api_key=api_key,
+                http_get=http_get,
+                step=step,
             )
-            if partial is not None:
-                common.log(f'Trophies: Steam unreachable ({error}); using partial Steam cache in {cdir}')
-                return partial
-            common.log(
-                f'Trophies: Steam unreachable ({error}) and no cache in {cdir}; '
-                'falling back to placeholder icons and port.toml/lock text'
-            )
-            return None
-        raise TrophyError(str(error)) from error
+        except trophy_steam.SteamFetchError as error:
+            if allow_offline:
+                partial = trophy_steam.load_cache(
+                    cdir,
+                    steam_app_id=p.game.steam_app_id,
+                    language=cfg.language,
+                    extra_languages=cfg.languages,
+                    allow_partial=True,
+                )
+                if partial is not None:
+                    common.log(f'Trophies: Steam unreachable ({error}); using partial Steam cache in {cdir}')
+                    return partial
+                common.log(
+                    f'Trophies: Steam unreachable ({error}) and no cache in {cdir}; '
+                    'falling back to placeholder icons and port.toml/lock text'
+                )
+                return None
+            raise TrophyError(str(error)) from error
+    progress.finished(
+        'Fetching Steam achievements',
+        time.monotonic() - started,
+        f'{len(cache.achievements)} achievements',
+    )
+    return cache
 
 
 def _match_override(
@@ -1522,10 +1543,13 @@ def _resolve_icons_to_work(
     allow_fetch_livearea: bool,
     pre_icon0_src: Path | None = None,
     icon0_src_checked: bool = False,
+    step: progress.Step | None = None,
 ) -> tuple[TrophySet, Path | None]:
     """Write resolved ICON0.PNG and TROPnnn.PNG into `work/trophies/resolved/` and return updated TrophySet."""
     resolved_dir.mkdir(parents=True, exist_ok=True)
 
+    if step is not None:
+        step.note('ICON0.PNG')
     icon0_img, icon0_src = trophy_icons.compose_icon0(
         port_obj,
         title=trophy_set.title,
@@ -1538,9 +1562,14 @@ def _resolve_icons_to_work(
     )
     icon0_out = resolved_dir / 'ICON0.PNG'
     _write_if_changed(icon0_out, trophy_icons.encode_png(icon0_img))
+    if step is not None:
+        step.advance()
 
     def _resolve_item(item: TrophyItem) -> TrophyItem:
-        out_path = resolved_dir / f'TROP{item.id:03d}.PNG'
+        png_name = f'TROP{item.id:03d}.PNG'
+        if step is not None:
+            step.note(png_name)
+        out_path = resolved_dir / png_name
         if item.icon is not None and item.icon.is_file():
             try:
                 data = convert_icon(item.icon, TROPHY_ICON_SIZE)
@@ -1550,6 +1579,8 @@ def _resolve_icons_to_work(
         else:
             data = trophy_icons.encode_png(trophy_icons.draw_trophy_placeholder(item.grade, item.name, item.id))
         _write_if_changed(out_path, data)
+        if step is not None:
+            step.advance()
         return TrophyItem(
             id=item.id,
             key=item.key,
@@ -1672,18 +1703,21 @@ def build_port(
         if stamp_path.read_text(encoding='utf-8', errors='replace').strip() == existing_stamp:
             return candidate_set, trp_path, map_path
 
-    resolved_set, icon0_src = _resolve_icons_to_work(
-        p,
-        cfg,
-        trophy_set,
-        resolved_dir,
-        allow_fetch_livearea=fetch_steam,
-        pre_icon0_src=icon0_src,
-        icon0_src_checked=True,
-    )
-    current_stamp = _build_stamp(p, cfg, lock_entries, steam_cache, icon0_src, resolved_set)
-    trp_path, map_path = build(resolved_set, target)
-    _write_if_changed(stamp_path, (current_stamp + '\n').encode('utf-8'))
+    with progress.step('Building the trophy pack', total=1 + len(trophy_set.all_trophies), timed=True) as step:
+        resolved_set, icon0_src = _resolve_icons_to_work(
+            p,
+            cfg,
+            trophy_set,
+            resolved_dir,
+            allow_fetch_livearea=fetch_steam,
+            pre_icon0_src=icon0_src,
+            icon0_src_checked=True,
+            step=step,
+        )
+        step.note('TROPHY.TRP')
+        current_stamp = _build_stamp(p, cfg, lock_entries, steam_cache, icon0_src, resolved_set)
+        trp_path, map_path = build(resolved_set, target)
+        _write_if_changed(stamp_path, (current_stamp + '\n').encode('utf-8'))
     return resolved_set, trp_path, map_path
 
 

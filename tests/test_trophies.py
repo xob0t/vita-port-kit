@@ -2079,3 +2079,101 @@ def test_builder_and_pipeline_wiring_with_trophies(make_port, tmp_path, monkeypa
     assert 'Media/Plugins/trophies.tsv' in app_files
     assert 'Media/Plugins/ExampleTrophy.suprx' in app_files
     assert 'Media/Plugins/ExampleTrophy.suprx.b.suprx' in app_files
+
+
+def test_trophies_progress_tracking_cold_warm_and_offline(make_port, tmp_path, monkeypatch, capsys):
+    """Cold fetch+build tracks per-icon/pack progress, warm cache skips steps, and offline has no false error."""
+    import contextlib
+
+    from vitakit.downgrade import progress
+
+    recorded: list[dict] = []
+    real_step = progress.step
+
+    @contextlib.contextmanager
+    def spy_step(name, total=None, eta=False, count='items', timed=False):
+        entry = {'name': name, 'total': total, 'timed': timed, 'notes': [], 'advances': 0, 'updates': []}
+        recorded.append(entry)
+        with real_step(name, total=total, eta=eta, count=count, timed=timed) as real:
+
+            class _Proxy:
+                def advance(self, n=1):
+                    entry['advances'] += n
+                    real.advance(n)
+
+                def update(self, completed, total=None):
+                    entry['updates'].append((completed, total))
+                    real.update(completed, total=total)
+
+                def note(self, text):
+                    entry['notes'].append(str(text))
+                    real.note(text)
+
+            yield _Proxy()
+
+    monkeypatch.setattr(progress, 'step', spy_step)
+
+    root = make_port(
+        '[builder]\ncontent_id = "IV0000-EXMP00001_00-EXAMPLEVITA00000"\n[trophies]\npolicy = "small"\n',
+        root=tmp_path / 'online',
+    )
+    p = port.load(root)
+    appid = p.game.steam_app_id
+    items = _fixture_achievements(4)
+    http = _make_mock_http(appid, items)
+
+    # 1. Cold fetch + build: tracks both Steam fetch (4 icons) and TRP packing (ICON0 + 4 icons = 5).
+    capsys.readouterr()
+    trophies.build_port(p, http_get=http)
+    out = capsys.readouterr().out
+    assert [e['name'] for e in recorded] == ['Fetching Steam achievements', 'Building the trophy pack']
+    fetch_entry, build_entry = recorded
+    assert fetch_entry['updates'] == [(0, 4)]
+    assert fetch_entry['advances'] == 4
+    assert 'ACH_01' in fetch_entry['notes']
+    assert build_entry['total'] == 5
+    assert build_entry['advances'] == 5
+    assert 'ICON0.PNG' in build_entry['notes']
+    assert 'TROP000.PNG' in build_entry['notes']
+    assert 'TROPHY.TRP' in build_entry['notes']
+    assert 'Fetching Steam achievements' in out
+    assert 'Building the trophy pack' in out
+
+    # 2. Warm rebuild: both caches hit, so no progress steps open.
+    recorded.clear()
+    capsys.readouterr()
+    trophies.build_port(p, http_get=http)
+    assert recorded == []
+
+    # 3. Direct trophy_steam.fetch: opens its own timed step when cold, skips when warm.
+    direct_dir = tmp_path / 'direct-cache'
+    recorded.clear()
+    trophy_steam.fetch(direct_dir, steam_app_id=appid, http_get=http)
+    assert [e['name'] for e in recorded] == ['Fetching Steam achievements']
+    assert recorded[0]['timed'] is True
+    assert recorded[0]['advances'] == 4
+    recorded.clear()
+    trophy_steam.fetch(direct_dir, steam_app_id=appid, http_get=http)
+    assert recorded == []
+
+    # 4. Offline fallback: no red "Failed in:" on stderr and no misleading fetch success line, while TRP pack tracks.
+    root2 = make_port(
+        '[builder]\ncontent_id = "IV0000-EXMP00001_00-EXAMPLEVITA00000"\n[trophies]\npolicy = "small"\n',
+        root=tmp_path / 'offline',
+    )
+    p_off = port.load(root2)
+    (p_off.root / 'trophies.lock').write_text('0\tOFF_0\n1\tOFF_1\n2\tOFF_2\n3\tOFF_3\n', encoding='utf-8')
+    recorded.clear()
+    capsys.readouterr()
+
+    def _fail_http(_url, _headers):
+        raise trophy_steam.SteamFetchError('network down')
+
+    trophies.build_port(p_off, http_get=_fail_http)
+    captured = capsys.readouterr()
+    assert 'Failed in:' not in captured.err
+    assert 'Fetching Steam achievements' not in captured.out
+    assert 'Building the trophy pack' in captured.out
+    assert [e['name'] for e in recorded] == ['Fetching Steam achievements', 'Building the trophy pack']
+    assert recorded[1]['total'] == 5
+    assert recorded[1]['advances'] == 5

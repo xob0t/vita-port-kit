@@ -316,3 +316,49 @@ def test_app_version_in_the_player_settings(monkeypatch):
         assert editor_settings.EDITOR_DEFAULTS['psp2MasterVersion'] == '01.00'
     finally:
         editor_settings.app_version.cache_clear()
+
+
+def test_fwdadd_fullshadows_shadowcollector_nomrt_and_skip_variants():
+    """Built-in Standard and ScreenSpaceShadows shorthands, nomrt exclusion, and #pragma skip_variants."""
+    prog = types.SimpleNamespace(
+        lang='CG',
+        body=(
+            '#pragma target 3.0\n'
+            '#pragma multi_compile_fwdadd_fullshadows\n'
+            '#pragma multi_compile_fog\n'
+            '#pragma vertex v\n#pragma fragment f\n'
+        ),
+    )
+    info = shader_object.snippet_info(prog, [])
+    assert info.renderers_ok is True
+    assert info.shadow_support is True
+    variants = shader_object.enumerate_variants(info, fog_modes=(1,))
+    assert len(variants) == 26
+    assert ['SPOT', 'SHADOWS_DEPTH', 'SHADOWS_SOFT'] in variants
+    reg = shader_object.KeywordRegistry()
+    reg.register(info)
+    assert {'POINT', 'SPOT', 'SHADOWS_DEPTH', 'SHADOWS_SOFT', 'SHADOWS_CUBE', 'SHADOWS_SCREEN'} <= set(reg.index)
+
+    sm2 = types.SimpleNamespace(
+        lang='CG',
+        body='#pragma target 2.0\n#pragma skip_variants SHADOWS_SOFT\n#pragma multi_compile_fwdadd_fullshadows\n',
+    )
+    sm2_info = shader_object.snippet_info(sm2, [])
+    sm2_variants = shader_object.enumerate_variants(sm2_info)
+    assert len(sm2_variants) == 10
+    assert all('SHADOWS_SOFT' not in v for v in sm2_variants)
+
+    collector = types.SimpleNamespace(lang='CG', body='#pragma multi_compile_shadowcollector\n')
+    c_variants = shader_object.enumerate_variants(shader_object.snippet_info(collector, []))
+    assert c_variants == [
+        [],
+        ['SHADOWS_SINGLE_CASCADE'],
+        ['SHADOWS_SPLIT_SPHERES'],
+        ['SHADOWS_SPLIT_SPHERES', 'SHADOWS_SINGLE_CASCADE'],
+    ]
+
+    deferred = types.SimpleNamespace(
+        lang='CG',
+        body='#pragma exclude_renderers nomrt\n#pragma multi_compile_prepassfinal\n',
+    )
+    assert shader_object.snippet_info(deferred, []).renderers_ok is False

@@ -41,6 +41,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from vitakit import common
+from vitakit.downgrade import progress
 
 CACHE_SCHEMA_VERSION = 1
 DEFAULT_LANGUAGE = 'english'
@@ -842,6 +843,7 @@ def fetch(
     force: bool = False,
     api_key: str | None = None,
     http_get: HttpFetcher | None = None,
+    step: progress.Step | None = None,
 ) -> SteamCache:
     """Populate (or reuse) the Steam achievement cache in `cache_dir` for `steam_app_id`.
 
@@ -862,6 +864,44 @@ def fetch(
     if not force and complete_cache is not None:
         return complete_cache
 
+    if step is None:
+        with progress.step('Fetching Steam achievements', timed=True) as own_step:
+            return _fetch_uncached(
+                cache_dir,
+                appid=appid,
+                language=language,
+                extra_languages=extra_languages,
+                force=force,
+                api_key=api_key,
+                http_get=http_get,
+                complete_cache=complete_cache,
+                step=own_step,
+            )
+    return _fetch_uncached(
+        cache_dir,
+        appid=appid,
+        language=language,
+        extra_languages=extra_languages,
+        force=force,
+        api_key=api_key,
+        http_get=http_get,
+        complete_cache=complete_cache,
+        step=step,
+    )
+
+
+def _fetch_uncached(
+    cache_dir: Path,
+    *,
+    appid: str,
+    language: str,
+    extra_languages: tuple[str, ...],
+    force: bool,
+    api_key: str | None,
+    http_get: HttpFetcher | None,
+    complete_cache: SteamCache | None,
+    step: progress.Step,
+) -> SteamCache:
     prev_cache = complete_cache or load_cache(
         cache_dir,
         steam_app_id=appid,
@@ -894,11 +934,21 @@ def fetch(
         raw_dir.mkdir(parents=True, exist_ok=True)
         icons_dir.mkdir(parents=True, exist_ok=True)
         sources = dict(prev_cache.sources)
+        missing_icon_count = sum(1 for a in prev_cache.achievements if a.icon_url and not a.icon_file)
+        missing_lang_count = sum(
+            1
+            for extra_lang in extra_languages
+            if extra_lang not in prev_cache.extra_languages or prev_cache.translations.get(extra_lang) is None
+        )
+        total = missing_icon_count + missing_lang_count
+        if total > 0:
+            step.update(0, total=total)
         merged: list[SteamAchievement] = []
         for index, ach in enumerate(prev_cache.achievements):
             icon_file = ach.icon_file
             icon_sha = ach.icon_sha256
             if ach.icon_url and not icon_file:
+                step.note(ach.identifier)
                 icon_bytes = None
                 last_error: Exception | None = None
                 for candidate_url in _fallback_icon_urls(appid, ach.icon_url):
@@ -914,6 +964,7 @@ def fetch(
                     _write_atomic(icons_dir / filename, icon_bytes)
                     icon_file = f'icons/{filename}'
                     icon_sha = _sha256(icon_bytes)
+                step.advance()
             merged.append(
                 SteamAchievement(
                     api_name=ach.api_name,
@@ -928,6 +979,7 @@ def fetch(
             )
     else:
         common.log(f'Trophies: fetching Steam achievements for app {appid} ({language})')
+        step.note(f'app {appid} ({language})')
         items, primary_raws, sources = _fetch_language_schema(appid, language, api_key=key, http_get=getter)
 
         # Prefer keeping a previous good cache (with API names) over a degraded legacy-HTML refetch (no API names).
@@ -951,6 +1003,7 @@ def fetch(
         # SSR percentages. Non-fatal if community SSR already populated percentages.
         pct_url = GLOBAL_PCT_URL.format(appid=appid)
         pct_map: dict[str, float] = {}
+        step.note('global percentages')
         try:
             pct_raw = getter(pct_url, {})
             _write_atomic(raw_dir / 'global_pct.json', pct_raw)
@@ -960,12 +1013,17 @@ def fetch(
             if all(a.percent is None for a in items):
                 common.log(f'Trophies: warning: could not fetch global achievement percentages ({error})')
 
+        total = sum(1 for a in items if a.icon_url) + len(extra_languages)
+        if total > 0:
+            step.update(0, total=total)
+
         merged = []
         for index, ach in enumerate(items):
             percent = pct_map.get(ach.api_name) if (ach.api_name and ach.api_name in pct_map) else ach.percent
             icon_file = None
             icon_sha = None
             if ach.icon_url:
+                step.note(ach.identifier)
                 icon_bytes = None
                 last_error = None
                 for candidate_url in _fallback_icon_urls(appid, ach.icon_url):
@@ -981,6 +1039,7 @@ def fetch(
                     _write_atomic(icons_dir / filename, icon_bytes)
                     icon_file = f'icons/{filename}'
                     icon_sha = _sha256(icon_bytes)
+                step.advance()
             merged.append(
                 SteamAchievement(
                     api_name=ach.api_name,
@@ -1005,12 +1064,14 @@ def fetch(
                 raw_translations[extra_lang] = {k: [v[0], v[1]] for k, v in existing_map.items()}
                 fetched_extra_languages.append(extra_lang)
                 continue
+        step.note(extra_lang)
         try:
             lang_items, lang_raws, lang_sources = _fetch_language_schema(
                 appid, extra_lang, api_key=key, http_get=getter
             )
         except SteamFetchError as error:
             common.log(f'Trophies: warning: could not fetch Steam language {extra_lang!r} ({error})')
+            step.advance()
             continue
         for filename, payload in lang_raws:
             _write_atomic(raw_dir / filename, payload)
@@ -1025,6 +1086,7 @@ def fetch(
         translations[extra_lang] = lang_map
         raw_translations[extra_lang] = {k: [v[0], v[1]] for k, v in lang_map.items()}
         fetched_extra_languages.append(extra_lang)
+        step.advance()
 
     missing_icons = sum(1 for a in merged if a.icon_url and not a.icon_file)
     fetched_extra_tuple = tuple(fetched_extra_languages)

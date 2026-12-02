@@ -94,7 +94,25 @@ SHORTHANDS = {
     'multi_compile_fog': [[None, 'FOG_LINEAR', 'FOG_EXP', 'FOG_EXP2']],
     'multi_compile_instancing': [[None, 'INSTANCING_ON']],
     'multi_compile_fwdadd': [['POINT', 'DIRECTIONAL', 'SPOT', 'POINT_COOKIE', 'DIRECTIONAL_COOKIE']],
+    'multi_compile_fwdadd_fullshadows': [
+        [
+            'POINT',
+            'DIRECTIONAL',
+            'SPOT',
+            'POINT_COOKIE',
+            'DIRECTIONAL_COOKIE',
+            ('SPOT', 'SHADOWS_DEPTH'),
+            ('SPOT', 'SHADOWS_DEPTH', 'SHADOWS_SOFT'),
+            ('DIRECTIONAL', 'SHADOWS_SCREEN'),
+            ('DIRECTIONAL_COOKIE', 'SHADOWS_SCREEN'),
+            ('POINT', 'SHADOWS_CUBE'),
+            ('POINT', 'SHADOWS_CUBE', 'SHADOWS_SOFT'),
+            ('POINT_COOKIE', 'SHADOWS_CUBE'),
+            ('POINT_COOKIE', 'SHADOWS_CUBE', 'SHADOWS_SOFT'),
+        ]
+    ],
     'multi_compile_shadowcaster': [['SHADOWS_DEPTH', 'SHADOWS_CUBE']],
+    'multi_compile_shadowcollector': [[None, 'SHADOWS_SPLIT_SPHERES'], [None, 'SHADOWS_SINGLE_CASCADE']],
     'multi_compile_particles': [[None, 'SOFTPARTICLES_ON']],
     # A port adds the shorthands its shaders need from its hooks file (hooks.py), e.g. a trimmed forward-base
     # variant set for a 2D game (docs/builder.md).
@@ -738,7 +756,9 @@ def directive_sets(name, args):
             return SHORTHANDS[name]
         filtered = []
         for group in SHORTHANDS[name]:
-            kept = [k for k in group if k not in excluded]
+            kept = [
+                k for k in group if not (any(kw in excluded for kw in k) if isinstance(k, tuple) else k in excluded)
+            ]
             if kept:
                 filtered.append(kept)
         return filtered
@@ -763,17 +783,18 @@ class Snippet:
     target: str
     vertex: str
     fragment: str
-    directives: list  # [(kind, [keyword or None, ...])], kind 'multi_compile' or 'shader_feature'
+    directives: list  # [(kind, [kw | tuple[kw, ...] | None, ...])], kind 'multi_compile' or 'shader_feature'
     renderers_ok: bool
     instancing: bool
     procedural_instancing: bool
     program_mask: int  # 1 << stage for vertex, fragment, geometry, hull, domain
     shadow_support: bool
+    skip_variants: frozenset = frozenset()
 
 
 def snippet_info(program, includes):
     found = pragmas(''.join(i.body for i in includes if i.lang == program.lang) + program.body)
-    directives, info = [], {}
+    directives, info, skip = [], {}, set()
     instancing = procedural = False
     for name, args in found:
         sets = directive_sets(name, args)
@@ -781,6 +802,8 @@ def snippet_info(program, includes):
             kind = 'shader_feature' if name == 'shader_feature' else 'multi_compile'
             directives += [(kind, s) for s in sets]
             instancing |= name == 'multi_compile_instancing'
+        elif name == 'skip_variants':
+            skip.update(args)
         elif name == 'instancing_options':
             procedural |= any(a.startswith('procedural:') for a in args)
         else:
@@ -788,7 +811,7 @@ def snippet_info(program, includes):
     ok = True
     if 'only_renderers' in info:
         ok = 'psp2' in info['only_renderers']
-    if 'exclude_renderers' in info and 'psp2' in info['exclude_renderers']:
+    if 'exclude_renderers' in info and ('psp2' in info['exclude_renderers'] or 'nomrt' in info['exclude_renderers']):
         ok = False
     target = info.get('target', ['2.5'])[0]
     target = f'{float(target):.1f}'
@@ -804,6 +827,7 @@ def snippet_info(program, includes):
         procedural,
         mask,
         any(name in SHADOW_SUPPORT for name, _ in found),
+        frozenset(skip),
     )
 
 
@@ -814,7 +838,7 @@ def enumerate_variants(snippet, material_sets=(), all_features=False, fog_modes=
     if unsupported:
         raise NotImplementedError(f'#pragma {unsupported[0]}')
     choices = [s for _, s in snippet.directives]
-    features = {k for kind, s in snippet.directives if kind == 'shader_feature' for k in s if k}
+    features = {k for kind, s in snippet.directives if kind == 'shader_feature' for k in s if isinstance(k, str)}
     allowed = None
     if features and not all_features:
         allowed = {frozenset()}
@@ -835,11 +859,17 @@ def enumerate_variants(snippet, material_sets=(), all_features=False, fog_modes=
             found.update(itertools.product(*narrowed))
         combos = (tuple(options[i] for options, i in zip(choices, index, strict=True)) for index in sorted(found))
     out = []
+    skip_variants = getattr(snippet, 'skip_variants', ())
     for combo in combos:
-        keywords = [k for k in combo if k]
+        keywords = []
+        for k in combo:
+            if isinstance(k, tuple):
+                keywords.extend(kw for kw in k if kw)
+            elif k:
+                keywords.append(k)
         if allowed is not None and frozenset(k for k in keywords if k in features) not in allowed:
             continue
-        if any(k in PLATFORM_STRIPPED for k in keywords):
+        if any(k in PLATFORM_STRIPPED or k in skip_variants for k in keywords):
             continue
         if any(k in FOG_KEYWORDS and FOG_KEYWORDS[k] not in fog_modes for k in keywords):
             continue
@@ -857,8 +887,9 @@ class KeywordRegistry:
     def register(self, snippet):
         for _, s in snippet.directives:
             for k in [] if isinstance(s, tuple) else s:
-                if k and k not in self.index:
-                    self.index[k] = len(self.index)
+                for kw in k if isinstance(k, tuple) else (k,):
+                    if kw and kw not in self.index:
+                        self.index[kw] = len(self.index)
 
     def order(self, keywords):
         return sorted(keywords, key=lambda k: self.index.get(k, len(self.index)))
