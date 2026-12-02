@@ -120,19 +120,40 @@ def nearest_pot(n, limit):
     return min(limit, 1 << max(0, round(math.log2(max(1, n)))))
 
 
+def npot_scale(n, mode, limit):
+    """Unity's TextureImporterNPOTScale (1: ToNearest linear half-up, 2: ToLarger, 3: ToSmaller), capped at limit."""
+    if n <= 1:
+        return 1
+    if is_pot(n):
+        return min(limit, n)
+    lo = 1 << (n.bit_length() - 1)
+    hi = lo << 1
+    if mode == 2:
+        return min(limit, hi)
+    if mode == 3:
+        return min(limit, lo)
+    return min(limit, lo if (n - lo) < (hi - n) else hi)
+
+
 def target_size(width, height, settings, resize=None):
-    """The size an image is stored at: its own, or with [builder] texture_resize no larger than the importer's
-    maxTextureSize on its longer side, keeping the aspect,
-    and a power of two on each side when it is compressed or the importer scales to powers of two, since the PS Vita
-    compresses only those. Unity 2018.2's importer would leave a non-power-of-two texture uncompressed instead;
-    sprites keep their rects in the image's own pixels (sprite(): textureRect and uvTransform are scaled), so they
-    draw the same."""
-    if not (RESIZE if resize is None else resize):
+    """The size an image is stored at:
+    - False: its own size.
+    - 'importer': Unity 2018.2's TextureImporter rules (maxTextureSize, then nPOTScale for non-sprites, leaving
+      nPOTScale=0 sprites at their original size so YAML sprites keep their pixel rects).
+    - True: maxTextureSize, and powers of two whenever compressed or nPOTScale is set."""
+    mode = RESIZE if resize is None else resize
+    if not mode:
         return width, height
     size = max_size(settings)
     scale = min(1.0, size / max(width, height))
     w, h = max(1, round(width * scale)), max(1, round(height * scale))
-    pot_scaled = settings.get('nPOTScale', '0') != '0' and settings.get('textureType') != str(SPRITE)
+    npot = int(settings.get('nPOTScale', '0'))
+    pot_scaled = npot != 0 and settings.get('textureType') != str(SPRITE)
+    if mode == 'importer':
+        if pot_scaled and not (is_pot(w) and is_pot(h)):
+            limit = 1 << int(math.log2(size))
+            w, h = npot_scale(w, npot, limit), npot_scale(h, npot, limit)
+        return w, h
     if (wants_compression(settings) or pot_scaled) and not (is_pot(w) and is_pot(h)):
         limit = 1 << int(math.log2(size))
         w, h = nearest_pot(w, limit), nearest_pot(h, limit)
@@ -277,8 +298,6 @@ def pixels(path, settings, fmt, rgba, mips=1, size=None, punch=False, repacked=N
             return data
         # cut short (a build stopped while an earlier version wrote it straight to its name): encoded again
     CACHE_USE['encoded'] += 1
-    if fmt in COMPRESSED and mips > 1:
-        raise NotImplementedError(f'{path.name}: mipmaps of a compressed texture')
     if settings.get('alphaIsTransparency') == '1':
         rgba = dilate(rgba)
     if size:
@@ -330,6 +349,9 @@ def encode_level(rgba, fmt, punch=False):
         return np.ascontiguousarray(rgba[..., :3]).tobytes()
     if fmt == RGBA4444:
         return rgba4444(rgba)
+    h, w = rgba.shape[:2]
+    if h < 4 or w < 4:
+        rgba = np.ascontiguousarray(np.pad(rgba, ((0, max(0, 4 - h)), (0, max(0, 4 - w)), (0, 0)), mode='edge'))
     return ENCODE(rgba, fmt)
 
 
@@ -511,8 +533,9 @@ def mip_chain(image, srgb):
 
 
 def cubemap(asset, file_name, stream, project=PROJECT):
-    """The Cubemap of an image imported with textureShape 2 (a strip of six faces, e.g. 64x384, RGB24 with
-    mipmaps). Each face top row first, its mip levels after it, face after face."""
+    """The Cubemap of an image imported with textureShape 2 (a strip of six faces, e.g. 64x384 or 128x768,
+    uncompressed or DXT1/DXT5 with optional mipmaps). Each face top row first, its mip levels after it,
+    face after face."""
     settings = importer(asset)
     with Image.open(project / asset.path) as img:
         rgba = np.asarray(img.convert('RGBA'))
@@ -525,16 +548,27 @@ def cubemap(asset, file_name, stream, project=PROJECT):
         raise NotImplementedError(f'{asset.path}: a cubemap that is not a strip of six faces')
     size = faces[0].shape[0]
     fmt = texture_format(settings, size, size, has_alpha(rgba, settings))
-    channels = {RGB24: 3, RGBA32: 4}.get(fmt)
-    if channels is None:
-        raise NotImplementedError(f'{asset.path}: a compressed cubemap')
-    mipmaps = settings['mipmaps'].get('enableMipMap', '0') != '0'
+    if fmt not in (RGB24, RGBA32, DXT1, DXT5):
+        raise NotImplementedError(f'{asset.path}: cubemap format {fmt}')
+    mipmaps = MIPMAPS and settings['mipmaps'].get('enableMipMap', '0') != '0'
+    mips = mip_count(size, size) if mipmaps else 1
     srgb = settings['mipmaps'].get('sRGBTexture', '1') != '0'
     face_data = []
-    for face in faces:
-        levels = mip_chain(np.ascontiguousarray(face[..., :channels]), srgb) if mipmaps else [face[..., :channels]]
-        face_data.append(b''.join(np.ascontiguousarray(level).tobytes() for level in levels))
+    if fmt in (RGB24, RGBA32):
+        channels = 3 if fmt == RGB24 else 4
+        for face in faces:
+            levels = mip_chain(np.ascontiguousarray(face[..., :channels]), srgb) if mips > 1 else [face[..., :channels]]
+            face_data.append(b''.join(np.ascontiguousarray(level).tobytes() for level in levels))
+    else:
+        for face in faces:
+            levels = mip_levels(np.ascontiguousarray(face), srgb, mips) if mips > 1 else [np.ascontiguousarray(face)]
+            face_data.append(b''.join(encode_level(level, fmt) for level in levels))
     data = b''.join(face_data)
+    readable = settings.get('isReadable') == '1'
+    if readable:
+        image, streamed = data, {'offset': 0, 'size': 0, 'path': ''}
+    else:
+        image, streamed = b'', stream.add(data)
     return {
         'm_Name': asset.name_of(CUBEMAP_FILE_ID),
         'm_ForcedFallbackFormat': RGBA32,
@@ -543,8 +577,8 @@ def cubemap(asset, file_name, stream, project=PROJECT):
         'm_Height': size,
         'm_CompleteImageSize': len(face_data[0]),
         'm_TextureFormat': fmt,
-        'm_MipCount': len(mip_chain(faces[0][:, :, :1], False)) if mipmaps else 1,
-        'm_IsReadable': settings.get('isReadable') == '1',
+        'm_MipCount': mips,
+        'm_IsReadable': readable,
         'm_StreamingMipmaps': settings.get('streamingMipmaps', '0') == '1',
         'm_StreamingMipmapsPriority': int(settings.get('streamingMipmapsPriority', 0)),
         'm_ImageCount': 6,
@@ -552,8 +586,8 @@ def cubemap(asset, file_name, stream, project=PROJECT):
         'm_TextureSettings': texture_settings(settings),
         'm_LightmapFormat': 0,
         'm_ColorSpace': int(srgb),
-        'image data': b'',
-        'm_StreamData': stream.add(data),
+        'image data': image,
+        'm_StreamData': streamed,
         'm_SourceTextures': [{'m_FileID': 0, 'm_PathID': 0}] * 6,
     }
 

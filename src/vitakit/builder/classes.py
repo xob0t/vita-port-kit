@@ -28,8 +28,32 @@ MATERIAL_LIST = re.compile(r'^  m_Materials:\r?\n((?:  - .*\n)*)', re.MULTILINE)
 
 
 class Project:
-    def __init__(self, root):
+    def __init__(self, root, db=None):
         self.root = root
+        self.db = db
+        self._lighting_cache = {}
+
+    def asset_path(self, guid, hint=None):
+        """Relative asset path for a GUID, using db when present or checking beside `hint`."""
+        if self.db is not None:
+            a = self.db.by_guid.get(guid)
+            return self.root / a.path if a is not None else None
+        if hint is not None:
+            candidate = hint.parent / hint.stem / 'LightingData.asset'
+            meta = candidate.with_name(candidate.name + '.meta')
+            if meta.is_file() and guid in meta.read_text(encoding='utf-8', errors='replace'):
+                return candidate
+        return None
+
+    def lighting_data(self, guid, scene_path=None):
+        """Fields of the LightingDataAsset (class 1120) with this GUID, or None."""
+        if guid not in self._lighting_cache:
+            path = self.asset_path(guid, scene_path)
+            doc = (
+                next((d for d in unityyaml.load(path) if d.class_id == 1120), None) if path and path.is_file() else None
+            )
+            self._lighting_cache[guid] = doc.fields if doc is not None else None
+        return self._lighting_cache[guid]
 
     @cached_property
     def tags(self):
@@ -85,6 +109,38 @@ def game_object(d, doc, project, scene):
     d['m_Tag'] = project.tags.get(doc.fields.get('m_TagString', 'Untagged'), 0)
 
 
+def mesh(d, doc, project, scene):
+    # Unity 2018.2's build clears m_KeepVertices/m_KeepIndices unless the keep flag (0x20) is set in
+    # m_MeshUsageFlags, even when YAML saved them as 1. Keeping them true would pin CPU copies of
+    # unreadable meshes in RAM.
+    keep = bool(d['m_MeshUsageFlags'] & 0x20)
+    d['m_KeepVertices'] = keep
+    d['m_KeepIndices'] = keep
+
+
+def render_settings(d, doc, project, scene, ctx=None):
+    """Copy the baked ambient probe and generated skybox reflection cubemap from the scene's
+    LightingDataAsset (class 1120) when LightmapSettings references one."""
+    if scene is None:
+        return
+    lightmap = next((o for o in scene.docs if o.class_id == 157), None)
+    ref = lightmap.fields.get('m_LightingDataAsset') if lightmap is not None else None
+    guid = ref.get('guid') if isinstance(ref, dict) else None
+    if not guid or not int(ref.get('fileID', 0)):
+        return
+    data = project.lighting_data(guid, getattr(scene, 'path', None))
+    if not data:
+        return
+    from . import convert
+
+    probe = data.get('m_BakedAmbientProbeInLinear')
+    if isinstance(probe, dict):
+        d['m_AmbientProbe'] = {k: convert.number(v, 'float') for k, v in probe.items()}
+    cubemaps = data.get('m_BakedReflectionProbeCubemaps') or []
+    if cubemaps and ctx is not None:
+        d['m_GeneratedSkyboxReflection'] = ctx.pptr(cubemaps[0], None)
+
+
 def lightmap_settings(d, doc, project, scene):
     # Without baked lighting the build writes these regardless of the scene's settings.
     d['m_LightmapsMode'] = 1
@@ -108,10 +164,28 @@ def rect_transform(d, doc, project, scene):
     d['m_Pivot'] = {'x': 0.5, 'y': 0.5}
 
 
-FIXUPS = {1: game_object, 157: lightmap_settings, 198: particle_system, 199: particle_renderer, 212: sprite_renderer}
-FIXUPS[224] = rect_transform
+FIXUPS = {
+    1: game_object,
+    43: mesh,
+    104: render_settings,
+    157: lightmap_settings,
+    198: particle_system,
+    199: particle_renderer,
+    212: sprite_renderer,
+    224: rect_transform,
+}
 for _cid in RENDERERS - {199, 212}:
     FIXUPS[_cid] = renderer
+
+
+def fixup(class_id, d, doc, project, scene, ctx=None):
+    fn = FIXUPS.get(class_id)
+    if fn is None:
+        return
+    if fn is render_settings:
+        fn(d, doc, project, scene, ctx)
+    else:
+        fn(d, doc, project, scene)
 
 
 def sprite(d, doc, asset, project):

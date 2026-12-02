@@ -38,8 +38,11 @@ class Preload:
     def roots(self, n, own):
         """What levelN's objects and sharedassetsN's objects reference."""
         s = self.layout.scenes[n]
-        docs = [d for d in scene.Scene(self.project / s['path']).docs if d.class_id not in scene.EDITOR_ONLY]
-        out = self.graph.scene_refs(docs, s.get('guid'))
+        sc = self.layout.loaded_scenes.get(n)
+        if sc is None:
+            sc = scene.Scene(self.project / s['path'], project=self.project, db=self.layout.db)
+        docs = [d for d in sc.docs if d.class_id not in scene.EDITOR_ONLY]
+        out = self.graph.scene_refs(docs, s.get('guid'), sc.synthetic.values())
         for p in sorted(own):
             out += self.refs(p)
         return out

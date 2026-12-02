@@ -9,20 +9,28 @@ to other files are only checked for being set or not until those files are built
 
 import argparse
 import collections
+import copy
 import math
 import sys
 
 import UnityPy
 
-from . import classes, convert, paths, scene, unityyaml
+from . import assets, build, classes, convert, hooks, layout, paths, scene
 from . import scripts as scriptlib
 
 
 def scene_paths():
-    settings = unityyaml.meta(paths.PROJECT / 'ProjectSettings' / 'EditorBuildSettings.asset')
-    return [
-        paths.PROJECT / s['path'] for s in settings['EditorBuildSettings']['m_Scenes'] if s.get('enabled', '1') == '1'
-    ]
+    return [paths.PROJECT / s['path'] for s in layout.build_scenes(paths.PROJECT)]
+
+
+def load_scene(index, scene_entries, db=None):
+    """Load one scene and run the port's process_scene hook when registered, matching Layout/Build."""
+    rel_path = scene_entries[index]['path']
+    sc = scene.Scene(paths.PROJECT / rel_path, project=paths.PROJECT, db=db)
+    hook = hooks.get('process_scene')
+    if hook is not None:
+        hook(sc, scene.SceneInfo(index=index, path=rel_path, project=paths.PROJECT, db=db, scenes=scene_entries))
+    return sc
 
 
 class SceneContext:
@@ -39,10 +47,11 @@ class SceneContext:
 
 
 def yaml_signatures(objs, script_name):
-    docs = [o.doc for o in objs]
+    docs = [o.doc for o in objs if not isinstance(o.doc, scene.SyntheticObject)]
     names = scene.hierarchy_paths(docs)
     by_id = {d.file_id: d for d in docs}
     sig = {}
+    free_seen = collections.Counter()
     for d in docs:
         if d.class_id == 1:
             sig[d.file_id] = (1, names[d.file_id], 0)
@@ -58,7 +67,14 @@ def yaml_signatures(objs, script_name):
                 sig[cid] = (comp.class_id, names[d.file_id], key, seen[key])
                 seen[key] += 1
         elif 'm_GameObject' not in d.fields:
-            sig[d.file_id] = (d.class_id, '', 0)
+            name = d.fields.get('m_Name', '') if isinstance(d.fields.get('m_Name'), str) else ''
+            sig[d.file_id] = (d.class_id, name, free_seen[(d.class_id, name)])
+            free_seen[(d.class_id, name)] += 1
+    for o in objs:
+        if isinstance(o.doc, scene.SyntheticObject):
+            name = o.doc.data.get('m_Name', '') if isinstance(o.doc.data, dict) else ''
+            sig[o.doc.file_id] = (o.doc.class_id, name, free_seen[(o.doc.class_id, name)])
+            free_seen[(o.doc.class_id, name)] += 1
     return sig
 
 
@@ -120,9 +136,12 @@ def reference_signatures(objs, ref_scripts):
                 key = (114, ref_scripts.get(o.parse_monobehaviour_head().m_Script.m_PathID, (None, '', ''))[1:])
             sig[c] = (cid, path(go), key, seen[key])
             seen[key] += 1
+    free_seen = collections.Counter()
     for pid, (cid, tree, _) in objs.items():
         if pid not in sig and (tree is None or 'm_GameObject' not in tree):
-            sig[pid] = (cid, '', 0)
+            name = tree.get('m_Name', '') if isinstance(tree, dict) and isinstance(tree.get('m_Name'), str) else ''
+            sig[pid] = (cid, name, free_seen[(cid, name)])
+            free_seen[(cid, name)] += 1
     return sig
 
 
@@ -165,9 +184,11 @@ def main():
     parser.add_argument('--class', dest='only', type=int)
     parser.add_argument('--show', type=int, default=3)
     args = parser.parse_args()
-    scenes = scene_paths()
+    hooks.load()
+    scene_entries = layout.build_scenes(paths.PROJECT)
     totals = collections.Counter()
-    project = classes.Project(paths.PROJECT)
+    db = assets.AssetDB(paths.PROJECT)
+    project = classes.Project(paths.PROJECT, db=db)
     lib = scriptlib.Scripts()
     ref_scripts = reference_scripts()
     trees = {}
@@ -186,8 +207,8 @@ def main():
         return trees[script]
 
     examples = collections.defaultdict(list)
-    for index in args.levels or range(len(scenes)):
-        sc = scene.Scene(scenes[index])
+    for index in args.levels or range(len(scene_entries)):
+        sc = load_scene(index, scene_entries, db=db)
         ours = sc.objects()
         pid_of = {o.doc.file_id: o.path_id for o in ours}
         ctx = SceneContext(pid_of)
@@ -195,7 +216,14 @@ def main():
         ours_sig = {pid_of[f]: s for f, s in ours_sig_by_fid.items() if f in pid_of}
         ref = reference_level(index)
         ref_sig = reference_signatures(ref, ref_scripts)
-        lib.load_models({lib.resolve(o.doc.fields['m_Script']) for o in ours if o.doc.class_id == 114} - {None})
+        lib.load_models(
+            {
+                lib.resolve(o.doc.fields['m_Script'])
+                for o in ours
+                if o.doc.class_id == 114 and not isinstance(o.doc, scene.SyntheticObject)
+            }
+            - {None}
+        )
         ref_by_sig = {s: p for p, s in ref_sig.items()}
         for o in ours:
             cid = o.doc.class_id
@@ -206,26 +234,32 @@ def main():
             if rp is None:
                 totals[(cid, 'unpaired')] += 1
                 continue
-            tree, theirs = None, ref[rp][1]
-            if cid == 114:
-                script = lib.resolve(o.doc.fields['m_Script'], o.doc.fields)
-                tree = tree_for(script) if script else None
-                if tree is None:
-                    totals[(cid, 'no model')] += 1
-                    continue
-                try:
-                    theirs = ref[rp][2].read_typetree(nodes=tree, check_read=True)
-                except Exception as error:
-                    totals[(cid, 'model does not read', script[2], str(error)[:60])] += 1
-                    continue
-            mine, _ = convert.convert(cid, o.doc.fields, ctx, tree)
-            if cid in classes.FIXUPS:
-                classes.FIXUPS[cid](mine, o.doc, project, sc)
+            if isinstance(o.doc, scene.SyntheticObject):
+                mine = build.resolve_synthetic_pptrs(copy.deepcopy(o.doc.data), ctx)
+                theirs = ref[rp][1]
+            else:
+                tree, theirs = None, ref[rp][1]
+                if cid == 114:
+                    script = lib.resolve(o.doc.fields['m_Script'], o.doc.fields)
+                    tree = tree_for(script) if script else None
+                    if tree is None:
+                        totals[(cid, 'no model')] += 1
+                        continue
+                    try:
+                        theirs = ref[rp][2].read_typetree(nodes=tree, check_read=True)
+                    except Exception as error:
+                        totals[(cid, 'model does not read', script[2], str(error)[:60])] += 1
+                        continue
+                mine, _ = convert.convert(cid, o.doc.fields, ctx, tree)
+                classes.fixup(cid, mine, o.doc, project, sc, ctx)
             diffs = []
             same(mine, theirs, ours_sig, ref_sig, '', diffs)
             totals[(cid, 'same' if not diffs else 'differs')] += 1
             for d in diffs:
-                key = (cid if cid != 114 else (114, script_name(o.doc.fields['m_Script'])[1]), d[0].split('[')[0])
+                if cid == 114 and not isinstance(o.doc, scene.SyntheticObject):
+                    key = ((114, script_name(o.doc.fields['m_Script'])[1]), d[0].split('[')[0])
+                else:
+                    key = (cid, d[0].split('[')[0])
                 totals[('field', key)] += 1
                 if len(examples[key]) < args.show:
                     examples[key].append((index, s, d[1], d[2]))

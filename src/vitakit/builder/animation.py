@@ -331,10 +331,10 @@ def clip(doc, ctx):
     return out
 
 
-# Runtime controller sizes, fitted on the reference's 5 controllers (one layer, one state machine,
-# no parameters or transitions): the controller with its layer, state machine and the entry and
-# exit selector states; each state; each state's blend tree of one clip.
-CONTROLLER_BASE, STATE_SIZE, CLIP_TREE_SIZE = 592, 144, 152
+# Runtime controller sizes, fitted on the reference's controllers (one layer, one state machine):
+# the controller with its layer, state machine and the entry and exit selector states; each state;
+# each state's blend tree of one clip; each state transition.
+CONTROLLER_BASE, STATE_SIZE, CLIP_TREE_SIZE, TRANSITION_SIZE = 592, 144, 152, 80
 # The editor adds this parameter name to every controller's string table.
 GRAVITY_WEIGHT = 'GravityWeight'
 # The exit selector's transition leaves the state machine.
@@ -393,17 +393,37 @@ def check_supported(layers, machine, states):
     if machine.get('m_StateMachineTransitions') not in (None, {}, []):
         unsupported('state machine transitions')
     for state in states:
-        if state.get('m_Transitions') or state.get('m_StateMachineBehaviours') or state.get('m_Tag'):
-            unsupported('state transitions, behaviours or tags')
+        if state.get('m_StateMachineBehaviours') or state.get('m_Tag'):
+            unsupported('state behaviours or tags')
         parameters = ('m_SpeedParameterActive', 'm_MirrorParameterActive', 'm_CycleOffsetParameterActive')
         if any(flag(state, name) for name in (*parameters, 'm_TimeParameterActive')):
             unsupported('state parameters')
 
 
-def state_constant(state, full_name, loop, trees):
+def transition_constant(tr, dst_index, tr_id, full_path_id, user_id):
     return {
         'data': {
-            'm_TransitionConstantArray': [],
+            'm_ConditionConstantArray': [],
+            'm_DestinationState': dst_index,
+            'm_FullPathID': full_path_id,
+            'm_ID': tr_id,
+            'm_UserID': user_id,
+            'm_TransitionDuration': number(tr.get('m_TransitionDuration', '0.25')),
+            'm_TransitionOffset': number(tr.get('m_TransitionOffset', '0')),
+            'm_ExitTime': number(tr.get('m_ExitTime', '0.75')),
+            'm_HasExitTime': flag(tr, 'm_HasExitTime', '1'),
+            'm_HasFixedDuration': flag(tr, 'm_HasFixedDuration', '1'),
+            'm_InterruptionSource': int(tr.get('m_InterruptionSource', 0)),
+            'm_OrderedInterruption': flag(tr, 'm_OrderedInterruption', '1'),
+            'm_CanTransitionToSelf': flag(tr, 'm_CanTransitionToSelf', '1'),
+        }
+    }
+
+
+def state_constant(state, full_name, loop, trees, transitions=()):
+    return {
+        'data': {
+            'm_TransitionConstantArray': list(transitions),
             'm_BlendTreeConstantIndexArray': [0 if trees else -1],
             'm_BlendTreeConstantArray': trees,
             'm_NameID': crc32(state['m_Name']),
@@ -562,13 +582,50 @@ def controller(doc, ctx, asset, db):
     check_supported(layers, machine, [asset.docs[i].fields for i in child_ids])
 
     layer_name = layer['m_Name']
-    names = {0: '', crc32(GRAVITY_WEIGHT): GRAVITY_WEIGHT, crc32(layer_name): layer_name}
+    machine_name = machine.get('m_Name') or layer_name
+    names = {
+        0: '',
+        crc32(GRAVITY_WEIGHT): GRAVITY_WEIGHT,
+        crc32(layer_name): layer_name,
+        crc32(machine_name): machine_name,
+    }
+    state_index = {sid: i for i, sid in enumerate(child_ids)}
+    state_names = [asset.docs[sid].fields['m_Name'] for sid in child_ids]
     clips, clip_keys, states = [], [], []
+    transition_count = 0
     for state_id in child_ids:
         state = asset.docs[state_id].fields
-        full_name = f'{layer_name}.{state["m_Name"]}'
-        names[crc32(state['m_Name'])] = state['m_Name']
+        src_name = state['m_Name']
+        full_name = f'{machine_name}.{src_name}'
+        names[crc32(src_name)] = src_name
         names[crc32(full_name)] = full_name
+        transitions = []
+        tr_docs = [asset.docs[int(r['fileID'])].fields for r in state.get('m_Transitions') or []]
+        has_solo = any(flag(tr, 'm_Solo') for tr in tr_docs)
+        for tr in tr_docs:
+            if flag(tr, 'm_Mute') or (has_solo and not flag(tr, 'm_Solo')):
+                continue
+            if tr.get('m_Conditions'):
+                unsupported('transition conditions')
+            if flag(tr, 'm_IsExit'):
+                dst_index, dst_name = EXIT_DESTINATION, 'Exit'
+            else:
+                dst_id = int((tr.get('m_DstState') or {}).get('fileID', 0))
+                if dst_id not in state_index:
+                    unsupported('transition to another state machine')
+                dst_index = state_index[dst_id]
+                dst_name = state_names[dst_index]
+            tr_name = f'{src_name} -> {dst_name}'
+            tr_full = f'{full_name} -> {machine_name}.{dst_name}'
+            tr_id, tr_full_id = crc32(tr_name), crc32(tr_full)
+            names[tr_id] = tr_name
+            names[tr_full_id] = tr_full
+            user_name = tr.get('m_Name') or ''
+            user_id = crc32(user_name) if user_name else 0
+            if user_name:
+                names[user_id] = user_name
+            transitions.append(transition_constant(tr, dst_index, tr_id, tr_full_id, user_id))
+        transition_count += len(transitions)
         motion = state['m_Motion']
         loop, trees = True, []
         if int(motion.get('fileID', 0)):
@@ -582,9 +639,9 @@ def controller(doc, ctx, asset, db):
                 clips.append(pptr)
                 clip_keys.append(key)
             trees = [{'data': {'m_NodeArray': [clip_node(clip_keys.index(key))]}}]
-        states.append(state_constant(state, full_name, loop, trees))
+        states.append(state_constant(state, full_name, loop, trees, transitions))
 
-    machine_id = crc32(machine.get('m_Name', layer_name))
+    machine_id = crc32(machine_name)
     default = int(machine['m_DefaultState'].get('fileID', 0))
     default_index = child_ids.index(default) if default in child_ids else 0
     baked = {
@@ -618,7 +675,10 @@ def controller(doc, ctx, asset, db):
     trees = sum(len(s['data']['m_BlendTreeConstantArray']) for s in states)
     return {
         'm_Name': fields.get('m_Name', ''),
-        'm_ControllerSize': CONTROLLER_BASE + STATE_SIZE * len(states) + CLIP_TREE_SIZE * trees,
+        'm_ControllerSize': CONTROLLER_BASE
+        + STATE_SIZE * len(states)
+        + CLIP_TREE_SIZE * trees
+        + TRANSITION_SIZE * transition_count,
         'm_Controller': baked,
         'm_TOS': sorted(names.items()),
         'm_AnimationClips': clips,

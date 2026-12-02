@@ -41,7 +41,7 @@ def yaml_refs(fields, out):
         for k, v in fields.items():
             if k not in EDITOR_FIELDS:
                 yaml_refs(v, out)
-    elif isinstance(fields, list):
+    elif isinstance(fields, (list, tuple)):
         for v in fields:
             yaml_refs(v, out)
 
@@ -168,13 +168,33 @@ class Graph:
     def direct(self, guid, fid):
         return self.refs_of(guid, fid)
 
-    def scene_refs(self, docs, guid=None):
-        """References out of a scene (docs: its YAML documents) to other files, in order."""
-        local = {d.file_id for d in docs}
+    def scene_refs(self, docs, guid=None, synthetic=()):
+        """References out of a scene (YAML docs and synthesized objects) to other files, in order."""
+        local = {d.file_id for d in docs} | {s.file_id for s in synthetic}
         out, seen = [], set()
         for d in docs:
             found = []
             yaml_refs(d.fields, found)
+            if d.class_id == 157:
+                # RenderSettings' generated skybox reflection cubemap comes from LightmapSettings' LightingDataAsset.
+                lda = d.fields.get('m_LightingDataAsset')
+                lda_guid = lda.get('guid') if isinstance(lda, dict) and int(lda.get('fileID', 0)) else None
+                lda_asset = self.layout.db.by_guid.get(lda_guid) if lda_guid else None
+                if lda_asset is not None and lda_asset.is_yaml:
+                    lda_doc = next((o for o in lda_asset.docs.values() if o.class_id == 1120), None)
+                    cubemaps = (lda_doc.fields.get('m_BakedReflectionProbeCubemaps') or []) if lda_doc else []
+                    if cubemaps:
+                        found.append((cubemaps[0].get('guid'), int(cubemaps[0].get('fileID', 0))))
+            for g, f in found:
+                if g in (None, guid, '0' * 32) and f in local:
+                    continue
+                p = self.place(g, f) if g else None
+                if p is not None and p not in seen:
+                    seen.add(p)
+                    out.append(p)
+        for s in synthetic:
+            found = []
+            yaml_refs(s.data, found)
             for g, f in found:
                 if g in (None, guid, '0' * 32) and f in local:
                     continue

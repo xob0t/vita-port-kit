@@ -80,8 +80,11 @@ def constant(doc, asset):
         return params[guid]
 
     group_constants = []
+    defaults = {}  # parameter GUID -> default value when omitted from a snapshot
     for g, parent in groups:
         f = g.fields
+        defaults[f['m_Volume']] = 0.0
+        defaults[f['m_Pitch']] = 1.0
         group_constants.append(
             {
                 'parentConstantIndex': parent,
@@ -131,10 +134,14 @@ def constant(doc, asset):
         if f.get('m_TransitionOverrides'):
             raise ValueError(f'snapshot {f["m_Name"]}: transition overrides are not baked')
         values = [0.0] * len(params)
+        floats = f.get('m_FloatValues') or {}
         for guid, i in params.items():
-            if guid not in f['m_FloatValues']:
+            if guid in floats:
+                values[i] = convert.number(floats[guid], 'float')
+            elif guid in defaults:
+                values[i] = defaults[guid]
+            else:
                 raise ValueError(f'snapshot {f["m_Name"]}: no value for parameter {guid}')
-            values[i] = convert.number(f['m_FloatValues'][guid], 'float')
         snapshot_constants.append(
             {'nameHash': crc32(f['m_Name']), 'values': values, 'transitionTypes': [], 'transitionIndices': []}
         )

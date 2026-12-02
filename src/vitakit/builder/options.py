@@ -33,8 +33,9 @@ DEFAULTS = {
     # AnimatorControllers taken from the game's own files when one of the same name plays the same clips
     # (animation.from_game): for games whose editor (Unity 6) baked controllers this builder can't.
     'game_controllers': False,
-    # Textures stored at the importer's maxTextureSize, and at powers of two when compressed (textures.target_size),
-    # rather than refusing what Unity 2018.2 would downscale.
+    # Textures stored at the importer's maxTextureSize: false refuses what 2018.2 would downscale; 'importer'
+    # applies maxTextureSize and nPOTScale as Unity 2018.2's TextureImporter does (leaving nPOTScale=0 sprites at
+    # their own size); true also scales any compressed texture to powers of two.
     'texture_resize': False,
     # Mipmaps built as the importer does (textures.mip_levels); false stores one level whatever the importer says.
     'texture_mipmaps': True,
@@ -72,6 +73,8 @@ def load(table):
         raise OptionError("port.toml [builder] imported_order: 'fileid' or 'guid'")
     if values['missing_scripts'] not in ('error', 'empty'):
         raise OptionError("port.toml [builder] missing_scripts: 'error' or 'empty'")
+    if values['texture_resize'] not in (False, True, 'importer'):
+        raise OptionError("port.toml [builder] texture_resize: false, true or 'importer'")
     return values
 
 
