@@ -2,6 +2,8 @@
 
 A Python toolkit for porting PC Unity games to the PS Vita.
 
+Not actively maintained, doing this instead - [Radical](https://github.com/xob0t/radical)
+
 Unity dropped the PS Vita after 2018.2, and most PC games are built with something newer.
 The kit takes a game's PC release, rebuilds it as a Unity 2018.2 project and builds that project into a PS Vita app.
 It does this without the game's source code.
