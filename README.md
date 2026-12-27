@@ -2,7 +2,8 @@
 
 A Python toolkit for porting PC Unity games to the PS Vita.
 
-Not actively maintained, doing this instead - [Radical](https://github.com/xob0t/radical)
+> [!NOTE]
+> **No longer actively maintained.** Use **[Radical](https://github.com/xob0t/radical)** instead — an open-source Unity-compatible runtime for PS Vita and PC that runs shipped Unity games directly (including Unity 6) without downgrading to Unity 2018.2, without Unity's closed Vita player, and without the Sony SDK.
 
 Unity dropped the PS Vita after 2018.2, and most PC games are built with something newer.
 The kit takes a game's PC release, rebuilds it as a Unity 2018.2 project and builds that project into a PS Vita app.
